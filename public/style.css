@@ -188,10 +188,17 @@ main[data-tab]:not([data-tab="explore"]) > .page-head {
   margin-inline: auto;
 }
 main[data-tab="trash"] { --list-width: 940px; }
+main[data-tab="operations"] { --list-width: 940px; container-type: inline-size; }
 .muted { color: var(--muted); }
 .explore-tools { display: grid; container-type: inline-size; gap: 12px; padding: 13px 15px 11px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); margin-bottom: 20px; }
-.explore-search-row { display: grid; grid-template-columns: minmax(155px, 1fr) minmax(128px, .29fr) max-content; align-items: end; gap: 9px; }
+.explore-search-row { display: grid; grid-template-columns: minmax(155px, 1fr) minmax(115px, .3fr) minmax(176px, .44fr) max-content; align-items: end; gap: 9px; }
 .explore-search-row .field > span { color: var(--muted); font-size: .78rem; }
+.sort-controls { display: flex; align-items: end; gap: 6px; min-width: 0; }
+.sort-controls .field { flex: 1; }
+.btn.sort-direction { flex: none; width: 39px; min-height: 39px; padding: 0; }
+.sort-direction svg { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.sort-direction .sort-arrow { transform-origin: center; transition: transform var(--hover-duration) var(--ease-out-quart); }
+.sort-direction[data-ascending="true"] .sort-arrow { transform: scaleY(-1); }
 .collection-controls { display: flex; align-items: end; gap: 7px; min-width: 0; }
 .collection-controls .field { flex: 1 1 184px; min-width: 149px; max-width: 220px; }
 .collection-controls .btn { min-height: 39px; }
@@ -363,6 +370,37 @@ main[data-tab]:not([data-tab="explore"]) > .bulk-toolbar { max-width: var(--list
 .icon-btn { display: inline-grid; place-items: center; width: 32px; height: 32px; flex: none; padding: 0; border: 1px solid transparent; border-radius: 7px; background: var(--surface); font-size: 1.27rem; line-height: 1; }
 .card-actions .icon-btn { width: var(--card-action-size); height: var(--card-action-size); }
 .icon-btn:hover, .icon-btn[aria-pressed="true"] { background: var(--hover); }
+.layout-context-menu {
+  position: fixed;
+  z-index: 14;
+  inline-size: min(216px, calc(100vw - 16px));
+  max-block-size: calc(100dvh - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 8px 25px var(--shadow);
+  outline: none;
+}
+.layout-context-menu [role="menuitem"] {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  font-size: .86rem;
+  text-align: start;
+  text-decoration: none;
+  transition: background-color var(--hover-duration) var(--ease-out-quart);
+}
+.layout-context-menu [role="menuitem"]:is(:hover, :focus) { background: var(--hover); outline: none; }
+.layout-context-menu .danger { color: var(--danger); }
+.layout-context-menu [role="separator"] { margin: 4px 3px; border: 0; border-top: 1px solid var(--line); }
 .favorite svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linejoin: round; }
 .favorite[aria-pressed="true"] svg { fill: var(--favorite-fill); stroke: var(--favorite-stroke); }
 .favorite[data-pop] svg { animation: favorite-pop 390ms var(--ease-out-quart); }
@@ -402,6 +440,31 @@ main[data-tab]:not([data-tab="explore"]) > .empty { max-width: var(--list-width,
 .label-actions .btn { min-height: 34px; padding-block: 5px; font-size: .79rem; }
 .management .open-board { flex: 1; min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; text-align: start; border: 0; padding: 4px 0; background: none; }
 .management .open-board:hover .title { text-decoration: underline; }
+.shortcut-panel {
+  --shortcut-columns: 1;
+  --shortcut-gap: 12px;
+  position: relative;
+  max-width: var(--list-width);
+  margin: 0 auto 24px;
+}
+.shortcut-group {
+  position: absolute;
+  width: calc((100% + var(--shortcut-gap)) / var(--shortcut-columns) - var(--shortcut-gap));
+  padding: 13px 15px 5px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface);
+}
+@container (min-width: 732px) {
+  .shortcut-panel { --shortcut-columns: 2; }
+}
+.shortcut-group h2 { font-size: 1rem; }
+.shortcut-group dl { margin: 7px 0 0; }
+.shortcut-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; padding-block: 8px; }
+.shortcut-row + .shortcut-row { border-top: 1px solid var(--line); }
+.shortcut-row dt { flex: 1 1 130px; font-size: .85rem; }
+.shortcut-row dd { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; }
+.shortcut-row kbd { padding: 2px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--page); font-size: .76rem; white-space: nowrap; }
 .management .open-board { border-radius: 6px; }
 .management .open-board:hover { background: var(--hover); }
 .trashed-layout { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; }
@@ -567,15 +630,16 @@ body:has(.gallery-actions):has(.update-notice:not([hidden])) .toast { bottom: ca
 @media (max-width: 860px) {
   :root { --page-gutter: 22px; }
 }
-@container (max-width: 760px) {
-  .explore-search-row { grid-template-columns: minmax(150px, 1fr) minmax(128px, .35fr); }
+@container (max-width: 930px) {
+  .explore-search-row { grid-template-columns: minmax(150px, 1fr) minmax(115px, .3fr) minmax(176px, .44fr); }
   .collection-controls { grid-column: 1 / -1; }
 }
 @container (max-width: 480px) {
   .grid[data-columns] { --gallery-gap: 9px; }
 }
 @container (max-width: 560px) {
-  .explore-search-row { grid-template-columns: minmax(0, 1fr); }
+  .explore-search-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .explore-search-row .search-field { grid-column: 1 / -1; }
   .collection-controls { flex-wrap: wrap; }
   .collection-controls .field { flex-basis: 140px; min-width: 115px; max-width: none; }
 }
@@ -612,6 +676,6 @@ body:has(.gallery-actions):has(.update-notice:not([hidden])) .toast { bottom: ca
   .preview-controls .btn { padding-inline: 7px; font-size: .8rem; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .nav-highlight, .nav-board-toggle span { transition: none; }
+  .nav-highlight, .nav-board-toggle span, .sort-direction .sort-arrow { transition: none; }
   .favorite[data-pop] svg { animation: none; }
 }

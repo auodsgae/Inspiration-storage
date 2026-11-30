@@ -75,11 +75,20 @@ function matchesRatio(size, ratio) {
   }
 }
 
-export function filterLayouts(layouts, filter, labelNames = new Map(), sizes = new Map(), selectedIds) {
-  const { query = '', labelIds = [], ratio = 'any' } = filter;
+export function matchesLayoutLabels(layout, { labelIds = [], excludedLabelIds = [], untagged }, importLabelIds) {
+  return labelIds.every(id => layout.labels.includes(id)) &&
+    !excludedLabelIds.some(id => layout.labels.includes(id)) &&
+    (!untagged || layout.labels.every(id => id === 'favorite' || importLabelIds?.has(id)));
+}
+
+export function filterLayouts(layouts, filter, labelNames = new Map(), sizes = new Map(), selectedIds,
+  { now = Date.now(), importLabelIds } = {}) {
+  const { query = '', ratio = 'any', recentDays = 0 } = filter;
+  const earliest = now - recentDays * 86_400_000;
   const words = searchText(query.trim()).split(/\s+/).filter(Boolean);
   return layouts.filter(layout => {
-    if (!selectedIds?.has(layout.id) && !labelIds.every(id => layout.labels.includes(id))) return false;
+    if (!selectedIds?.has(layout.id) && !matchesLayoutLabels(layout, filter, importLabelIds)) return false;
+    if (recentDays && !(layout.importedAt >= earliest && layout.importedAt <= now)) return false;
     if (ratio !== 'any' && !matchesRatio(layoutDimensions(layout, sizes), ratio)) return false;
     if (!words.length) return true;
 
@@ -90,6 +99,32 @@ export function filterLayouts(layouts, filter, labelNames = new Map(), sizes = n
     const searchable = searchText([layout.name, layout.publisher, layout.siteName, layout.url, ...names].join(' '));
     return words.every(word => searchable.includes(word));
   });
+}
+
+export function gallerySortPreference(settings) {
+  const order = settings.gallerySort;
+  return {
+    field: order === 'name' || order === 'author' ? order : 'imported',
+    ascending: settings.gallerySortAscending ?? (order === 'oldest' || order === 'name' || order === 'author'),
+  };
+}
+
+export function sortLayouts(layouts, { field, ascending }, language) {
+  const direction = ascending ? 1 : -1;
+  if (field === 'name' || field === 'author') {
+    const property = field === 'name' ? 'name' : 'publisher';
+    const collator = new Intl.Collator(language, { numeric: true, sensitivity: 'base' });
+    return layouts.toSorted((left, right) => {
+      const a = left[property]?.trim() || '';
+      const b = right[property]?.trim() || '';
+      return Number(!a) - Number(!b) || direction * collator.compare(a, b);
+    });
+  }
+  const dated = [];
+  const legacy = [];
+  for (const layout of layouts) (layout.importedAt ? dated : legacy).push(layout);
+  dated.sort((left, right) => direction * (left.importedAt - right.importedAt));
+  return ascending ? legacy.reverse().concat(dated) : dated.concat(legacy);
 }
 
 export function assignBoards(state, layoutId, selectedIds, size, makeId = () => crypto.randomUUID()) {
@@ -175,7 +210,10 @@ export function addImportedLayouts(state, entries, labelIds, timeLabel, existing
   for (const layout of existing) {
     layout.labels = [...new Set([...layout.labels, ...labels])];
   }
-  state.layouts = entries.map(entry => ({ ...entry, id: crypto.randomUUID(), labels: [...labels] })).concat(state.layouts);
+  const importedAt = Date.now();
+  state.layouts = entries.map(entry => ({
+    ...entry, id: crypto.randomUUID(), labels: [...labels], importedAt,
+  })).concat(state.layouts);
 }
 
 export function normalizeWebsiteUrl(value) {
@@ -296,6 +334,10 @@ function updateLabelAssignments(state, update) {
   }
   for (const collection of state.settings?.collections ?? []) {
     collection.labelIds = update(collection.labelIds);
+    if (collection.excludedLabelIds) {
+      collection.excludedLabelIds = update(collection.excludedLabelIds);
+      collection.labelIds = collection.labelIds.filter(id => !collection.excludedLabelIds.includes(id));
+    }
   }
 }
 

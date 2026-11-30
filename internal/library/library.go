@@ -46,11 +46,18 @@ type UpdateEndpoint struct {
 	Install func(context.Context, string) error
 }
 
+// Options integrates desktop services into the local library handler.
+type Options struct {
+	Update UpdateEndpoint
+	Copy   func(contentType string, data []byte) error
+}
+
 type library struct {
 	dataDir          string
 	web              fs.FS
 	importer         func(context.Context, string) (ImportedVideo, error)
 	update           UpdateEndpoint
+	copyToClipboard  func(string, []byte) error
 	installingUpdate atomic.Bool
 
 	stateMu   sync.RWMutex
@@ -64,7 +71,7 @@ type library struct {
 }
 
 // New opens the private data directory and creates a handler for MyGo's app protocol.
-func New(dataDir string, web fs.FS, importer func(context.Context, string) (ImportedVideo, error), updates ...UpdateEndpoint) (http.Handler, error) {
+func New(dataDir string, web fs.FS, importer func(context.Context, string) (ImportedVideo, error), options ...Options) (http.Handler, error) {
 	root, err := prepareDataDir(dataDir)
 	if err != nil {
 		return nil, errors.New("could not open the library data directory")
@@ -103,8 +110,9 @@ func New(dataDir string, web fs.FS, importer func(context.Context, string) (Impo
 		revision: revision, trash: state["trash"].([]any), snapshot: snapshot, imageRefs: refs,
 		pendingUploads: make(map[string]int),
 	}
-	if len(updates) > 0 {
-		s.update = updates[0]
+	if len(options) > 0 {
+		s.update = options[0].Update
+		s.copyToClipboard = options[0].Copy
 	}
 	return s, nil
 }
@@ -187,6 +195,8 @@ func (s *library) serve(w http.ResponseWriter, r *http.Request) error {
 		return s.checkUpdate(w, r)
 	case "/api/update/install":
 		return s.installUpdate(w, r)
+	case "/api/clipboard":
+		return s.copy(w, r)
 	case "/api/state":
 		switch r.Method {
 		case http.MethodGet:

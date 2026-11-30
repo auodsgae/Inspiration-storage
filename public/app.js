@@ -2,25 +2,28 @@ import { labelName, selectLanguage, translator } from './locale.js';
 import {
   assignBoards, addLayoutToBoards, addLayoutLabels, addImportedLayouts, removeLabel, removeLabels,
   moveLayoutToTrash, restoreLayout, deleteTrashedLayout, filterLayouts, isImportLabel, mergeLabels,
-  moveLabel, orderedLabels, searchText,
+  moveLabel, orderedLabels, searchText, matchesLayoutLabels, gallerySortPreference, sortLayouts,
   videoKey, planImports, normalizeWebsiteUrl, layoutDimensions, imagePalette, packMasonry,
 } from './library.js';
 import { mountBoard } from './board.js';
 
 const main = document.querySelector('#content');
 const dialog = document.querySelector('#dialog');
+const layoutMenu = document.querySelector('#layout-context-menu');
 const navigation = document.querySelector('#navigation');
 const navigationToggle = document.querySelector('#navigation-toggle');
 const sidebar = document.querySelector('#sidebar');
 const updateNotice = document.querySelector('#update-notice');
 const toast = document.querySelector('#toast');
-const tabs = ['explore', 'labels', 'whiteboards', 'settings', 'trash'];
+const tabs = ['explore', 'labels', 'whiteboards', 'operations', 'settings', 'trash'];
 const imageExtensions = /\.(avif|bmp|gif|jpe?g|png|webp)$/i;
 const imageMime = /^image\/(avif|bmp|gif|jpeg|png|webp|x-ms-bmp)$/;
 const imageAccept = 'image/avif,image/bmp,image/gif,image/jpeg,image/png,image/webp,.bmp';
 const importTimeFormat = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeStyle: 'medium' });
 const ratios = [['any', 'allRatios'], ['16:9', 'wideRatio'], ['landscape', 'landscapeRatio'], ['square', 'squareRatio'], ['portrait', 'portraitRatio']];
-const noFilters = { query: '', labelIds: [], ratio: 'any' };
+const sortOptions = [['imported', 'sortImported'], ['name', 'sortName'], ['author', 'sortAuthor']];
+const noFilters = { query: '', labelIds: [], excludedLabelIds: [], ratio: 'any', untagged: false, recentDays: 0 };
+const untaggedCollectionId = 'builtin:untagged';
 const imageDimensions = new Map();
 const galleryColumnOptions = [3, 5, 7];
 const galleryDragType = 'application/x-inspiration-layout';
@@ -34,11 +37,12 @@ let activeCollection = '';
 let readingDimensions = 0;
 let dimensionFrame = 0;
 let masonryFrame = 0;
+let layoutObservedMasonry;
 const masonryObserver = new ResizeObserver(() => {
   if (masonryFrame) return;
   masonryFrame = requestAnimationFrame(() => {
     masonryFrame = 0;
-    layOutExploreGallery(main.querySelector('.grid'));
+    layoutObservedMasonry?.();
   });
 });
 const labelQuickObserver = new ResizeObserver(entries => {
@@ -56,6 +60,7 @@ let galleryDropTarget = null;
 let bulkSelection = null;
 let bulkAnchorId = '';
 let controlClickId = '';
+let layoutMenuTrigger = null;
 let savingLabelOrder = false;
 let stopBoard;
 let addDraft;
@@ -71,7 +76,10 @@ let offerUpdate = false;
 let dismissedUpdate = '';
 let t = translator(selectLanguage(null, navigator.language));
 
-const spec = { explore: renderExplore, labels: renderLabels, whiteboards: renderBoards, trash: renderTrash, settings: renderSettings };
+const spec = {
+  explore: renderExplore, labels: renderLabels, whiteboards: renderBoards,
+  operations: renderOperations, settings: renderSettings, trash: renderTrash,
+};
 const bulkCommands = {
   labels: [['merge-selected-labels', 'mergeLabels'], ['bulk-delete', 'deleteLabel', true]],
   whiteboards: [['bulk-delete', 'deleteBoard', true]],
@@ -227,7 +235,7 @@ function card(layout, draggable, labelOrder) {
     ? `data-action="select-layout" data-bulk-id="${id}" aria-pressed="${bulkSelection.has(layout.id)}"`
     : 'data-action="preview" aria-haspopup="dialog"';
   return `<article class="card" data-layout="${id}">
-    <button class="card-preview" type="button" ${activation} data-id="${id}" aria-label="${html(layout.name)}">
+    <button class="card-preview" type="button" ${activation} data-id="${id}" aria-label="${html(layout.name)}" aria-keyshortcuts="Shift+F10 ContextMenu">
       ${bulkSelection ? '<span class="selection-mark" aria-hidden="true"></span>' : ''}
       <img class="art" src="${html(layout.image)}" alt=""${imageSizeAttributes(layout)} loading="lazy" decoding="async" draggable="${draggable}">
       <span class="card-caption" aria-hidden="true">${cardCaption(layout)}</span>
@@ -245,16 +253,24 @@ function card(layout, draggable, labelOrder) {
 }
 
 function hasExploreFilters() {
-  return Boolean(exploreFilter.query.trim() || exploreFilter.labelIds.length || exploreFilter.ratio !== 'any');
+  return Boolean(exploreFilter.query.trim() || exploreFilter.labelIds.length || exploreFilter.ratio !== 'any' ||
+    exploreFilter.untagged || exploreFilter.recentDays || exploreFilter.excludedLabelIds.length);
+}
+
+function importLabelIds() {
+  return new Set(state.labels.filter(isImportLabel).map(label => label.id));
 }
 
 function savedCollections() {
   return Array.isArray(state.settings.collections) ? state.settings.collections : [];
 }
 
-function currentLayouts(filter = exploreFilter, selectedIds) {
+function currentLayouts(filter = exploreFilter, selectedIds = bulkSelection) {
   const names = new Map(state.labels.map(label => [label.id, `${labelName(label, t)} ${label.name}`]));
-  return filterLayouts(state.layouts, filter, names, imageDimensions, selectedIds);
+  const layouts = filterLayouts(state.layouts, filter, names, imageDimensions, selectedIds, {
+    importLabelIds: filter.untagged ? importLabelIds() : undefined,
+  });
+  return sortLayouts(layouts, gallerySortPreference(state.settings), document.documentElement.lang);
 }
 
 function loadExploreDimensions() {
@@ -287,12 +303,15 @@ function nextGalleryColumns(count) {
 
 function layOutExploreGallery(grid) {
   if (!grid) return;
-  const content = grid.firstElementChild;
+  const gap = parseFloat(getComputedStyle(grid).getPropertyValue('--gallery-gap'));
+  layoutMasonry(grid.firstElementChild, Number(grid.dataset.columns), gap);
+}
+
+function layoutMasonry(content, columns, gap) {
   const cards = [...content.children];
   const width = cards[0].getBoundingClientRect().width;
-  const gap = parseFloat(getComputedStyle(grid).getPropertyValue('--gallery-gap'));
   const heights = cards.map(card => card.getBoundingClientRect().height);
-  const { positions, height } = packMasonry(heights, Number(grid.dataset.columns), gap);
+  const { positions, height } = packMasonry(heights, columns, gap);
   for (const [index, { column, top }] of positions.entries()) {
     cards[index].style.left = `${column * (width + gap)}px`;
     cards[index].style.top = `${top}px`;
@@ -300,11 +319,11 @@ function layOutExploreGallery(grid) {
   content.style.height = `${height}px`;
 }
 
-function observeExploreGallery(grid) {
+function observeMasonry(content, layout) {
   masonryObserver.disconnect();
-  if (!grid) return;
-  layOutExploreGallery(grid);
-  const content = grid.firstElementChild;
+  layoutObservedMasonry = layout;
+  if (!content) return;
+  layout();
   masonryObserver.observe(content);
   for (const card of content.children) masonryObserver.observe(card);
 }
@@ -389,11 +408,33 @@ async function cycleGalleryColumns() {
   updateGalleryColumns();
 }
 
+function updateGallerySortControls() {
+  const { field, ascending } = gallerySortPreference(state.settings);
+  main.querySelector('[name="explore-sort"]').value = field;
+  const button = main.querySelector('[data-action="reverse-gallery-sort"]');
+  const label = t(ascending ? 'sortToDescending' : 'sortToAscending');
+  button.dataset.ascending = String(ascending);
+  button.setAttribute('aria-label', label);
+  button.title = label;
+}
+
+async function setGallerySort(field) {
+  await change(saved => {
+    const current = gallerySortPreference(saved.settings);
+    saved.settings.gallerySort = field ?? current.field;
+    saved.settings.gallerySortAscending = field ? current.ascending : !current.ascending;
+  });
+  if (tab !== 'explore') return;
+  updateGallerySortControls();
+  keepExploreScroll(updateExploreResults);
+}
+
 function canDragGalleryImages() {
   return tab === 'explore' && !bulkSelection;
 }
 
 function updateExploreResults() {
+  closeLayoutMenu();
   const results = main.querySelector('.search-results');
   if (!results) return;
   if (draggedLayoutId) endGalleryDrag();
@@ -409,7 +450,8 @@ function updateExploreResults() {
       <div class="masonry-content">${layouts.map(layout => card(layout, draggable, labelOrder)).join('')}</div>
     </div>`
       : loading ? '' : `<p class="empty">${txt(hasExploreFilters() ? 'noMatches' : 'emptyAll')}</p>`;
-  observeExploreGallery(results.querySelector('.grid'));
+  const grid = results.querySelector('.grid');
+  observeMasonry(grid?.firstElementChild, grid ? () => layOutExploreGallery(grid) : undefined);
   if (hadFocus) {
     [...results.querySelectorAll('[data-action]')].find(button =>
       button.dataset.action === hadFocus.dataset.action && button.dataset.id === hadFocus.dataset.id)?.focus({ preventScroll: true });
@@ -420,8 +462,11 @@ function renderExplore() {
   const labels = orderedLabels(state);
   const ids = new Set(labels.map(label => label.id));
   exploreFilter.labelIds = exploreFilter.labelIds.filter(id => ids.has(id));
-  if (!savedCollections().some(item => item.id === activeCollection)) activeCollection = '';
-  const previousPicker = main.querySelector('.label-picker');
+  exploreFilter.excludedLabelIds = exploreFilter.excludedLabelIds.filter(id => ids.has(id));
+  if (activeCollection !== untaggedCollectionId && !savedCollections().some(item => item.id === activeCollection)) {
+    activeCollection = '';
+  }
+  const previousPicker = main.querySelector('[data-explore-labels]');
   const bulkLabel = txt(bulkSelection ? 'endBulkSelect' : 'bulkSelect');
   main.innerHTML = `${pageHead('exploreTitle')}
     <div class="explore-tools">
@@ -432,9 +477,21 @@ function renderExplore() {
         <label class="field ratio-field"><span>${txt('aspectRatio')}</span>
           <select name="explore-ratio">${ratios.map(([value, key]) => `<option value="${value}">${txt(key)}</option>`).join('')}</select>
         </label>
+        <div class="sort-controls">
+          <label class="field"><span id="explore-sort-label">${txt('gallerySort')}</span>
+            <select name="explore-sort" aria-labelledby="explore-sort-label">${sortOptions.map(([value, key]) => `<option value="${value}">${txt(key)}</option>`).join('')}</select>
+          </label>
+          <button type="button" class="btn sort-direction" data-action="reverse-gallery-sort">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path class="sort-arrow" d="M6 4v16m-4-4 4 4 4-4"/>
+              <path d="M13 6h8m-8 6h6m-6 6h4"/>
+            </svg>
+          </button>
+        </div>
         <div class="collection-controls">
           <label class="field"><span>${txt('smartCollections')}</span><select name="explore-collection">
             <option value="">${txt('chooseCollection')}</option>
+            <option value="${untaggedCollectionId}">${txt('untagged')}</option>
             ${savedCollections().map(item => `<option value="${html(item.id)}">${html(item.name)}</option>`).join('')}
           </select></label>
           <button type="button" class="btn" data-action="save-collection" aria-label="${txt('saveCollection')}" title="${txt('saveCollection')}">${txt('saveFiltersShort')}</button>
@@ -467,8 +524,7 @@ function renderExplore() {
       </button>
     </div>
     <div class="drop-indicator" aria-hidden="true" hidden>${txt('dropExplore')}</div>`;
-  bindLabelPicker(main.querySelector('.label-picker'),
-    labelIds => setExploreFilter({ ...exploreFilter, labelIds }), previousPicker);
+  bindLabelPicker(main.querySelector('[data-explore-labels]'), setExploreLabels, previousPicker);
   updateExploreControls();
   updateExploreResults();
   updateGalleryColumns();
@@ -478,15 +534,17 @@ function updateExploreControls() {
   const query = main.querySelector('[name="explore-query"]');
   if (query.value !== exploreFilter.query) query.value = exploreFilter.query;
   main.querySelector('[name="explore-ratio"]').value = exploreFilter.ratio;
+  updateGallerySortControls();
   main.querySelector('[name="explore-collection"]').value = activeCollection;
   main.querySelector('[data-action="save-collection"]').disabled = !hasExploreFilters();
-  main.querySelector('[data-action="delete-collection"]').hidden = !activeCollection;
+  main.querySelector('[data-action="delete-collection"]').hidden = !activeCollection || activeCollection === untaggedCollectionId;
   main.querySelector('[data-action="clear-filters"]').hidden = !hasExploreFilters();
-  main.querySelector('[data-action="filter"][data-id=""]').setAttribute('aria-pressed', String(!exploreFilter.labelIds.length));
-  syncLabelPicker(main.querySelector('.label-picker'), exploreFilter.labelIds);
+  main.querySelector('[data-action="filter"][data-id=""]').setAttribute('aria-pressed',
+    String(!exploreFilter.labelIds.length && !exploreFilter.excludedLabelIds.length && !exploreFilter.untagged));
+  syncLabelPicker(main.querySelector('[data-explore-labels]'), exploreFilter.labelIds);
 }
 
-function setExploreFilter(next, collection = '') {
+function setExploreFilter(next, collection = next.untagged && activeCollection === untaggedCollectionId ? untaggedCollectionId : '') {
   keepExploreScroll(() => {
     exploreFilter = next;
     activeCollection = collection;
@@ -580,6 +638,60 @@ function renderBoards() {
         <button class="open-board" type="button" data-action="open-board" data-id="${html(item.id)}" aria-label="${txt('openBoard', { name: item.name })}">${body}</button>
         <button class="btn danger" type="button" data-action="delete-board" data-id="${html(item.id)}">${txt('delete')}</button>`}</li>`;
     }).join('')}</ul>` : `<p class="empty">${txt('emptyBoards')}</p>`}`;
+}
+
+function renderOperations() {
+  const modifier = key => `Ctrl / ⌘ + ${key}`;
+  const space = t('shortcutSpace');
+  const click = t('shortcutClick');
+  const drag = t('shortcutDrag');
+  const scroll = t('shortcutScroll');
+  const groups = [
+    ['shortcutGeneral', [
+      ['navigationMenu', ['O']],
+      ['endBulkSelect', [modifier('D'), 'Esc']],
+    ]],
+    ['explore', [
+      ['shortcutToggleImage', [modifier(click)]],
+      ['shortcutSelectRange', [`Shift + ${click}`]],
+      ['selectVisible', [modifier('A')]],
+      ['shortcutTrashSelected', ['Delete', 'Backspace']],
+      ['shortcutLabelSelected', ['T']],
+      ['shortcutBoardSelected', ['W']],
+      ['shortcutCompare', ['C']],
+      ['shortcutPreviewHovered', [space]],
+      ['shortcutBrowsePreview', ['←', '→']],
+      ['shortcutPasteImage', [modifier('V')]],
+      ['shortcutOpenImageMenu', ['Shift + F10', t('shortcutMenuKey')]],
+    ]],
+    ['whiteboards', [
+      ['shortcutToggleImage', [modifier(click)]],
+      ['shortcutPan', [`${space} + ${drag}`, t('shortcutMiddleDrag')]],
+      ['shortcutHorizontalPan', [`Shift + ${scroll}`]],
+      ['shortcutCanvasZoom', [modifier('＋ / −'), modifier(scroll), t('shortcutPinch')]],
+      ['shortcutUndo', [modifier('Z')]],
+      ['shortcutRedo', [modifier('Shift + Z'), 'Ctrl + Y']],
+      ['shortcutRemoveBoardImages', ['Delete', 'Backspace']],
+    ]],
+    ['labels', [
+      ['shortcutReorderLabel', ['↑', '↓']],
+    ]],
+  ];
+  main.innerHTML = `${pageHead('operations')}<div class="shortcut-panel">
+    ${groups.map(([heading, rows]) => `<section class="shortcut-group">
+      <h2>${txt(heading)}</h2>
+      <dl>${rows.map(([label, bindings]) => `<div class="shortcut-row">
+        <dt>${txt(label)}</dt>
+        <dd>${bindings.map(binding => `<kbd>${html(binding)}</kbd>`).join(' ')}</dd>
+      </div>`).join('')}</dl>
+    </section>`).join('')}
+  </div>`;
+  const panel = main.querySelector('.shortcut-panel');
+  observeMasonry(panel, () => {
+    const style = getComputedStyle(panel);
+    layoutMasonry(panel, Number(style.getPropertyValue('--shortcut-columns')),
+      parseFloat(style.getPropertyValue('--shortcut-gap')));
+  });
 }
 
 function settingGroup(name, current, options) {
@@ -757,10 +869,11 @@ function updateBoardList() {
 }
 
 function render() {
+  closeLayoutMenu();
   if (draggedLayoutId) endGalleryDrag();
   stopBoard?.();
   stopBoard = undefined;
-  if (tab !== 'explore') masonryObserver.disconnect();
+  if (tab !== 'explore' && tab !== 'operations') observeMasonry();
   const language = selectLanguage(state.settings.language, navigator.language);
   t = translator(language);
   document.documentElement.lang = language;
@@ -890,6 +1003,7 @@ function clearDraft() {
 }
 
 function openDialog(kind, title, body, focus = '[data-focus]') {
+  closeLayoutMenu();
   clearDraft();
   dialog.dataset.kind = kind;
   delete dialog.dataset.saving;
@@ -904,11 +1018,11 @@ function openDialog(kind, title, body, focus = '[data-focus]') {
   dialog.querySelector(focus)?.focus({ preventScroll: true });
 }
 
-function preview(id) {
+function preview(id, focus) {
   previewSequence = currentLayouts().map(layout => layout.id);
   if (!previewSequence.includes(id)) previewSequence = [id];
   previewIndex = previewSequence.indexOf(id);
-  renderPreview();
+  renderPreview(focus);
 }
 
 function renderPreview(focus = '[data-action="close-dialog"]') {
@@ -1021,8 +1135,10 @@ function editPreviewName() {
       });
       title.textContent = name;
       dialog.querySelector('.preview-art').alt = name;
-      if (tab === 'explore' && !refreshExploreCard(layout.id)) keepExploreScroll(updateExploreResults);
+      const reorder = tab === 'explore' && gallerySortPreference(state.settings).field === 'name';
+      if (tab === 'explore' && (reorder || !refreshExploreCard(layout.id))) keepExploreScroll(updateExploreResults);
       closeEditor();
+      if (reorder) preview(layout.id, '.preview-title');
     } catch (reason) {
       input.readOnly = false;
       input.setCustomValidity(reason.message);
@@ -1461,7 +1577,7 @@ function addLayout(files = [], fromClipboard = false) {
       saveNewLabels(saved, newLabels);
       addImportedLayouts(saved, plan.newEntries, labels, timeLabel, existing);
     });
-    exploreFilter = { ...noFilters, labelIds: [] };
+    exploreFilter = { ...noFilters };
     activeCollection = '';
   });
   const title = form.elements.namedItem('name');
@@ -1685,6 +1801,7 @@ function organize(id) {
     });
   }, () => {
     if (newLabels.length || newBoards.length || !refreshExploreCard(id)) render();
+    else if (gallerySortPreference(state.settings).field === 'author' && layout.publisher !== layoutById(id).publisher) updateExploreResults();
   });
   const newLabels = bindDestinationPicker(form, 'labels');
   const newBoards = bindDestinationPicker(form, 'boards');
@@ -1723,22 +1840,41 @@ function createNamed(kind) {
 }
 
 function filter(id) {
+  if (!id) {
+    setExploreFilter({ ...exploreFilter, labelIds: [], excludedLabelIds: [], untagged: false });
+    return;
+  }
   const labels = new Set(exploreFilter.labelIds);
-  if (!id) labels.clear();
-  else if (labels.has(id)) labels.delete(id);
+  if (labels.has(id)) labels.delete(id);
   else labels.add(id);
-  setExploreFilter({ ...exploreFilter, labelIds: [...labels] });
+  setExploreLabels([...labels]);
+}
+
+function setExploreLabels(labelIds) {
+  const excludedLabelIds = exploreFilter.excludedLabelIds.filter(id => !labelIds.includes(id));
+  setExploreFilter({ ...exploreFilter, labelIds, excludedLabelIds });
 }
 
 function applyCollection(id) {
+  if (id === untaggedCollectionId) {
+    setExploreFilter({ ...noFilters, untagged: true }, id);
+    return;
+  }
   const item = savedCollections().find(collection => collection.id === id);
-  if (item) setExploreFilter({ query: item.query, labelIds: [...item.labelIds], ratio: item.ratio }, id);
-  else setExploreFilter({ ...noFilters, labelIds: [] });
+  if (!item) {
+    setExploreFilter({ ...noFilters });
+    return;
+  }
+  setExploreFilter({
+    query: item.query, labelIds: [...item.labelIds], ratio: item.ratio,
+    excludedLabelIds: [...(item.excludedLabelIds ?? [])], untagged: item.untagged ?? false,
+    recentDays: item.recentDays ?? 0,
+  }, id);
 }
 
 function createCollection() {
   if (!hasExploreFilters()) return;
-  const criteria = { ...exploreFilter, query: exploreFilter.query.trim(), labelIds: [...exploreFilter.labelIds] };
+  const criteria = { ...exploreFilter, query: exploreFilter.query.trim() };
   openDialog('name', t('saveCollection'), `<form class="dialog-body">
     <label class="field"><span>${txt('collectionName')}</span><input name="name" maxlength="80" required data-focus></label>
     <p class="form-error" role="alert" hidden></p>
@@ -1917,7 +2053,9 @@ function mergeCatalogLabels() {
     const target = String(data.get('target') ?? '');
     if (!target) throw error('chooseAtLeastOne');
     await change(saved => mergeLabels(saved, [...sources], target));
-    exploreFilter.labelIds = [...new Set(exploreFilter.labelIds.map(id => sources.has(id) ? target : id))];
+    const remap = ids => [...new Set(ids.map(id => sources.has(id) ? target : id))];
+    exploreFilter.excludedLabelIds = remap(exploreFilter.excludedLabelIds);
+    exploreFilter.labelIds = remap(exploreFilter.labelIds).filter(id => !exploreFilter.excludedLabelIds.includes(id));
     resetBulk();
   });
 }
@@ -2005,7 +2143,7 @@ function updateBulkSelection() {
   }
 }
 
-function selectBulkItem(id, selected = !bulkSelection?.has(id)) {
+function selectBulkItem(id, selected) {
   if (!bulkSelection) return;
   if (selected) bulkSelection.add(id);
   else bulkSelection.delete(id);
@@ -2033,25 +2171,27 @@ function selectExploreLayout(id, extend = false) {
     setExploreSelection([id], id);
     return;
   }
-  if (extend && bulkAnchorId) {
-    const ids = exploreCardIds();
-    const start = ids.indexOf(bulkAnchorId);
-    const end = ids.indexOf(id);
-    if (start >= 0 && end >= 0) {
-      for (const item of ids.slice(Math.min(start, end), Math.max(start, end) + 1)) bulkSelection.add(item);
-      updateBulkSelection();
-      return;
-    }
+  const visible = extend && bulkAnchorId ? exploreCardIds() : [];
+  const anchor = visible.indexOf(bulkAnchorId);
+  const target = visible.indexOf(id);
+  const range = anchor >= 0 && target >= 0
+    ? visible.slice(Math.min(anchor, target), Math.max(anchor, target) + 1)
+    : [id];
+  if (anchor < 0 || target < 0) bulkAnchorId = id;
+
+  if (!bulkSelection.has(id)) {
+    for (const item of range) bulkSelection.add(item);
+    updateBulkSelection();
+    return;
   }
-  bulkAnchorId = id;
-  const selected = extend || !bulkSelection.has(id);
-  const layout = !selected && layoutById(id);
-  if (layout && exploreFilter.labelIds.some(labelId => !layout.labels.includes(labelId))) {
-    bulkSelection.delete(id);
+
+  const removed = new Set(range.filter(item => bulkSelection.delete(item)));
+  const batches = exploreFilter.untagged ? importLabelIds() : undefined;
+  if (state.layouts.some(layout => removed.has(layout.id) && !matchesLayoutLabels(layout, exploreFilter, batches))) {
     keepExploreScroll(updateExploreResults);
     return;
   }
-  selectBulkItem(id, selected);
+  updateBulkSelection();
 }
 
 function selectVisible() {
@@ -2070,11 +2210,13 @@ function resetBulk() {
   bulkAnchorId = '';
 }
 
-function chooseBulkDestinations(kind) {
-  const ids = [...(bulkSelection ?? [])];
+function chooseDestinations(kind, layoutId) {
+  const ids = layoutId ? [layoutId] : [...(bulkSelection ?? [])];
   if (!ids.length || tab !== 'explore') return;
   const boards = kind === 'boards';
-  const title = t(boards ? 'bulkBoardTitle' : 'bulkLabelTitle', { count: ids.length });
+  const title = t(layoutId
+    ? (boards ? 'boardChoices' : 'addLabels')
+    : (boards ? 'bulkBoardTitle' : 'bulkLabelTitle'), { count: ids.length });
   openDialog('bulk-destination', title, `<form class="dialog-body">
     <div class="form-stack">
       ${destinationPicker(kind)}
@@ -2103,9 +2245,100 @@ function chooseBulkDestinations(kind) {
         addLayoutLabels(saved, ids, targets);
       });
     }
-    resetBulk();
+    if (!layoutId) resetBulk();
   });
   const additions = bindDestinationPicker(form, kind);
+}
+
+function closeLayoutMenu(restoreFocus = false) {
+  if (layoutMenu.hidden) return;
+  layoutMenu.hidden = true;
+  if (restoreFocus) layoutMenuTrigger?.focus({ preventScroll: true });
+  layoutMenuTrigger = null;
+}
+
+function openLayoutMenu(card, x, y, keyboard = false) {
+  const layout = layoutById(card.dataset.id);
+  if (!layout) return;
+  const selected = bulkSelection?.has(layout.id);
+  const source = normalizeWebsiteUrl(layout.url);
+  const groups = selected ? [
+    bulkSelection.size >= 2 && bulkSelection.size <= 4 ? [['compare-layouts', 'compareSideBySide']] : [],
+    [['bulk-labels', 'addLabels'], ['bulk-boards', 'boardChoices']],
+    [['bulk-delete', 'moveToTrash']],
+  ] : [
+    [['preview', 'previewImage'], ['rename-layout', 'renameImage'], ['organize', 'organize']],
+    [['favorite', layout.labels.includes('favorite') ? 'favoriteRemove' : 'favoriteAdd'],
+      ['add-labels', 'addLabels'], ['add-boards', 'boardChoices']],
+    [['copy-image', 'copyImage'], ...(source ? [['open-source', 'openSourceLink'], ['copy-source', 'copySourceLink']] : [])],
+    [['delete-layout', 'moveToTrash']],
+  ];
+  layoutMenuTrigger = card;
+  layoutMenu.setAttribute('aria-label', selected ? t('bulkCount', { count: bulkSelection.size })
+    : t('layoutActions', { name: layout.name }));
+  layoutMenu.innerHTML = groups.filter(group => group.length).map(group => group.map(([action, label]) =>
+    action === 'open-source'
+      ? `<a role="menuitem" tabindex="-1" href="${html(source)}" target="_blank" rel="noopener noreferrer">${txt(label)}</a>`
+      : `<button type="button" role="menuitem" tabindex="-1" data-action="${action}" data-id="${html(layout.id)}"${label === 'moveToTrash' ? ' class="danger"' : ''}>${txt(label)}</button>`
+  ).join('')).join('<hr role="separator">');
+  layoutMenu.hidden = false;
+  layoutMenu.scrollTop = 0;
+  const gap = 8;
+  layoutMenu.style.left = `${Math.max(gap, Math.min(x, document.documentElement.clientWidth - layoutMenu.offsetWidth - gap))}px`;
+  layoutMenu.style.top = `${Math.max(gap, Math.min(y, document.documentElement.clientHeight - layoutMenu.offsetHeight - gap))}px`;
+  (keyboard ? layoutMenu.querySelector('[role="menuitem"]') : layoutMenu).focus({ preventScroll: true });
+}
+
+async function clipboardPNG(image) {
+  const response = await fetch(image, { credentials: 'omit' });
+  if (!response.ok) throw error('copyFailed');
+  const blob = await response.blob();
+  if (blob.type === 'image/png') return blob;
+
+  const url = URL.createObjectURL(blob);
+  try {
+    const picture = new Image();
+    picture.src = url;
+    await picture.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = picture.naturalWidth;
+    canvas.height = picture.naturalHeight;
+    canvas.getContext('2d').drawImage(picture, 0, 0);
+    return await new Promise((resolve, reject) => {
+      canvas.toBlob(png => png ? resolve(png) : reject(error('copyFailed')), 'image/png');
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function copyLayout(id, image) {
+  const layout = layoutById(id);
+  if (!layout) return;
+  const source = normalizeWebsiteUrl(layout.url);
+  if (!image && !source) return;
+  try {
+    if (location.protocol === 'mygo:' || location.hostname === 'mygo.localhost') {
+      let body = source;
+      if (image) {
+        const png = await clipboardPNG(layout.image);
+        body = await png.arrayBuffer();
+      }
+      await api('clipboard', {
+        method: 'POST',
+        headers: { 'Content-Type': image ? 'image/png' : 'text/plain' },
+        body,
+      });
+    } else if (image) {
+      if (!navigator.clipboard?.write || !globalThis.ClipboardItem) throw error('copyFailed');
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': clipboardPNG(layout.image) })]);
+    } else {
+      await navigator.clipboard.writeText(source);
+    }
+  } catch {
+    throw error('copyFailed');
+  }
+  showToast(t(image ? 'imageCopied' : 'sourceLinkCopied'), 'status');
 }
 
 function bulkDelete() {
@@ -2157,17 +2390,22 @@ function clearTrash() {
 const actions = {
   navigate: (_, button) => navigate(button.dataset.tab),
   filter,
-  preview,
+  preview: id => preview(id),
+  'rename-layout': id => {
+    preview(id);
+    editPreviewName();
+  },
   'rename-preview': editPreviewName,
   'previous-preview': () => stepPreview(-1),
   'next-preview': () => stepPreview(1),
   'compare-layouts': compareLayouts,
-  'clear-filters': () => setExploreFilter({ ...noFilters, labelIds: [] }),
+  'clear-filters': () => setExploreFilter({ ...noFilters }),
   'save-collection': createCollection,
   'delete-collection': deleteCollection,
   organize,
   favorite: toggleFavorite,
   'gallery-columns': cycleGalleryColumns,
+  'reverse-gallery-sort': () => setGallerySort(),
   'back-to-top': () => window.scrollTo({
     top: 0, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
   }),
@@ -2188,8 +2426,12 @@ const actions = {
   'toggle-bulk': toggleBulkMode,
   'select-layout': id => selectExploreLayout(id),
   'select-visible': selectVisible,
-  'bulk-labels': () => chooseBulkDestinations('labels'),
-  'bulk-boards': () => chooseBulkDestinations('boards'),
+  'add-labels': id => chooseDestinations('labels', id),
+  'add-boards': id => chooseDestinations('boards', id),
+  'bulk-labels': () => chooseDestinations('labels'),
+  'bulk-boards': () => chooseDestinations('boards'),
+  'copy-image': id => copyLayout(id, true),
+  'copy-source': id => copyLayout(id, false),
   'bulk-delete': bulkDelete,
   'bulk-restore': bulkRestore,
   'clear-trash': clearTrash,
@@ -2212,14 +2454,52 @@ document.addEventListener('click', event => {
   if (action) Promise.resolve().then(() => action(button.dataset.id, button)).catch(reason => showError(reason.message));
 });
 
+layoutMenu.addEventListener('click', event => {
+  if (event.target.closest('[role="menuitem"]')) closeLayoutMenu(true);
+});
+layoutMenu.addEventListener('keydown', event => {
+  const items = [...layoutMenu.querySelectorAll('[role="menuitem"]')];
+  const current = items.indexOf(document.activeElement);
+  let next;
+  switch (event.key) {
+    case 'ArrowDown': next = (current + 1) % items.length; break;
+    case 'ArrowUp': next = current <= 0 ? items.length - 1 : current - 1; break;
+    case 'Home': next = 0; break;
+    case 'End': next = items.length - 1; break;
+    case 'Escape':
+      event.preventDefault();
+      closeLayoutMenu(true);
+      return;
+    case 'Tab':
+      closeLayoutMenu(true);
+      event.stopPropagation();
+      return;
+    default:
+      event.stopPropagation();
+      return;
+  }
+  event.preventDefault();
+  items[next].focus();
+});
+document.addEventListener('pointerdown', event => {
+  if (!layoutMenu.contains(event.target)) closeLayoutMenu(true);
+}, true);
+window.addEventListener('scroll', () => closeLayoutMenu(true));
+window.addEventListener('resize', () => closeLayoutMenu(true));
+
 main.addEventListener('pointerdown', () => { controlClickId = ''; });
 main.addEventListener('contextmenu', event => {
-  if (tab !== 'explore' || event.button !== 0 || !event.ctrlKey || event.altKey) return;
-  const card = event.target.closest('.card-preview');
+  if (tab !== 'explore' || dialog.open) return;
+  const card = event.target.closest('.card')?.querySelector('.card-preview');
   if (!card) return;
   // macOS may deliver a context menu instead of a click for a primary-button Control gesture.
+  if (event.button === 0 && event.ctrlKey && !event.altKey) {
+    event.preventDefault();
+    if (card.contains(event.target)) controlClickId = card.dataset.id;
+    return;
+  }
   event.preventDefault();
-  controlClickId = card.dataset.id;
+  openLayoutMenu(card, event.clientX, event.clientY);
 });
 main.addEventListener('pointerup', event => {
   if (!controlClickId || event.button !== 0 || !event.ctrlKey) return;
@@ -2249,6 +2529,19 @@ main.addEventListener('change', async event => {
   if (tab === 'explore') {
     if (name === 'explore-ratio') setExploreFilter({ ...exploreFilter, ratio: value });
     if (name === 'explore-collection') applyCollection(value);
+    if (name === 'explore-sort') {
+      const select = event.target;
+      select.disabled = true;
+      try {
+        await setGallerySort(value);
+      } catch (reason) {
+        showError(reason.message);
+      } finally {
+        select.value = gallerySortPreference(state.settings).field;
+        select.disabled = false;
+        if (select.isConnected && document.activeElement === document.body) select.focus({ preventScroll: true });
+      }
+    }
     return;
   }
   if (tab !== 'settings' || !['theme', 'language', 'autoCheckUpdates'].includes(name)) return;
@@ -2305,7 +2598,7 @@ dialog.addEventListener('click', event => {
     dialog.close();
     return;
   }
-  if ((kind === 'preview' || kind === 'organize') && pressedBackdrop && isDialogBackdrop(event)) {
+  if (['add', 'preview', 'organize'].includes(kind) && pressedBackdrop && isDialogBackdrop(event)) {
     dialog.close();
   }
 });
@@ -2327,6 +2620,15 @@ document.addEventListener('keydown', event => {
   const key = event.key.toLowerCase();
   // A closed dialog can still be the keyboard event target in WebKit.
   const target = dialog.contains(event.target) ? main : event.target;
+  if (tab === 'explore' && !modified && (key === 'contextmenu' || (key === 'f10' && event.shiftKey))) {
+    const card = target.closest?.('.card')?.querySelector('.card-preview');
+    if (card) {
+      event.preventDefault();
+      const { left, top, bottom } = target.getBoundingClientRect();
+      openLayoutMenu(card, left, bottom + 8 > document.documentElement.clientHeight ? top : bottom + 4, true);
+      return;
+    }
+  }
   const typing = target.isContentEditable ||
     target.closest?.('input:not([type="checkbox"], [type="radio"]), select, textarea, [role="textbox"]');
   if (bulkSelection && modified && !event.shiftKey && !event.repeat && !typing && key === 'd') {

@@ -380,3 +380,41 @@ func TestImageRouteRejectsSymlinksToPrivateFiles(t *testing.T) {
 	}
 	requireError(t, send(h, request(http.MethodGet, "/images/"+filename, nil, "")), http.StatusNotFound, "notFound")
 }
+
+func TestGallerySortAndCollectionRulesPersist(t *testing.T) {
+	h := openLibrary(t, t.TempDir(), nil)
+	state := stateResponse(t, send(h, request(http.MethodGet, "/api/state", nil, "")))
+	settings := state["settings"].(map[string]any)
+	rules := map[string]any{
+		"id": "inbox", "name": "Inbox", "query": "", "ratio": "any", "labelIds": []any{},
+	}
+	settings["collections"] = []any{rules}
+	cases := []struct {
+		record map[string]any
+		key    string
+		value  any
+	}{
+		{settings, "gallerySort", "unknown"},
+		{settings, "gallerySortAscending", "true"},
+		{rules, "untagged", "true"},
+		{rules, "recentDays", 6},
+		{rules, "excludedLabelIds", []any{"missing"}},
+	}
+	for _, tc := range cases {
+		tc.record[tc.key] = tc.value
+		requireError(t, saveState(t, h, state), http.StatusBadRequest, "invalidState")
+		delete(tc.record, tc.key)
+	}
+
+	settings["gallerySort"] = "imported"
+	settings["gallerySortAscending"] = true
+	rules["untagged"] = true
+	rules["recentDays"] = 7
+	rules["excludedLabelIds"] = []any{"favorite"}
+	saved := stateResponse(t, saveState(t, h, state))["settings"].(map[string]any)
+	savedRule := saved["collections"].([]any)[0].(map[string]any)
+	if saved["gallerySort"] != "imported" || saved["gallerySortAscending"] != true || savedRule["untagged"] != true ||
+		savedRule["recentDays"] != float64(7) || savedRule["excludedLabelIds"].([]any)[0] != "favorite" {
+		t.Fatalf("unexpected saved settings: %v", saved)
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/auodsgae/Inspiration-storage/internal/library"
 	"github.com/auodsgae/Inspiration-storage/internal/video"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
 )
 
 const appName = "Inspiration Storage"
@@ -49,7 +50,15 @@ func runDesktop() error {
 	if err != nil {
 		return errors.New("Inspiration Storage could not open its bundled interface.")
 	}
-	handler, err := library.New(dataDir, web, video.Import, desktopUpdates(installedVersion()))
+	handler, err := library.New(dataDir, web, video.Import, library.Options{
+		Update: desktopUpdates(installedVersion()),
+		Copy: func(contentType string, data []byte) error {
+			if contentType == "image/png" {
+				return mygo.Clipboard.WriteImage(data)
+			}
+			return mygo.Clipboard.Write(transfer.TextData(string(data)))
+		},
+	})
 	if err != nil {
 		return errors.New("Inspiration Storage could not open its local library.")
 	}

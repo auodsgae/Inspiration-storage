@@ -9,13 +9,13 @@ import (
 )
 
 func TestVersionRouteUsesBundledVersionWithoutChecking(t *testing.T) {
-	h, err := New(t.TempDir(), testAssets, nil, UpdateEndpoint{
+	h, err := New(t.TempDir(), testAssets, nil, Options{Update: UpdateEndpoint{
 		Version: "1.2.3",
 		Check: func(context.Context) (any, error) {
 			t.Fatal("version route invoked update checker")
 			return nil, nil
 		},
-	})
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,12 +30,12 @@ func TestVersionRouteUsesBundledVersionWithoutChecking(t *testing.T) {
 
 func TestUpdateRouteChecksOnlyNativeMarkedPosts(t *testing.T) {
 	calls := 0
-	h, err := New(t.TempDir(), testAssets, nil, UpdateEndpoint{
+	h, err := New(t.TempDir(), testAssets, nil, Options{Update: UpdateEndpoint{
 		Check: func(context.Context) (any, error) {
 			calls++
 			return map[string]string{"latestVersion": "1.2.4"}, nil
 		},
-	})
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,11 +57,11 @@ func TestUpdateRouteChecksOnlyNativeMarkedPosts(t *testing.T) {
 }
 
 func TestUpdateErrorUsesLocalizedKey(t *testing.T) {
-	h, err := New(t.TempDir(), testAssets, nil, UpdateEndpoint{
+	h, err := New(t.TempDir(), testAssets, nil, Options{Update: UpdateEndpoint{
 		Check: func(context.Context) (any, error) {
 			return nil, errors.New("internal network failure")
 		},
-	})
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestUpdateErrorUsesLocalizedKey(t *testing.T) {
 
 func TestUpdateInstallRequiresVersionedNativePostAndCanRetryFailure(t *testing.T) {
 	calls := 0
-	h, err := New(t.TempDir(), testAssets, nil, UpdateEndpoint{
+	h, err := New(t.TempDir(), testAssets, nil, Options{Update: UpdateEndpoint{
 		Install: func(_ context.Context, version string) error {
 			calls++
 			if version != "0.1.5" {
@@ -81,7 +81,7 @@ func TestUpdateInstallRequiresVersionedNativePostAndCanRetryFailure(t *testing.T
 			}
 			return nil
 		},
-	})
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}

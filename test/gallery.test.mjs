@@ -169,11 +169,15 @@ test('a batch import adds one new time label and the selected labels to every pi
     { name: 'First', image: '/images/first.jpg', publisher: '', url: '' },
     { name: 'Second', image: '/images/second.jpg', publisher: '', url: '' },
   ];
+  const beforeImport = Date.now();
   library.addImportedLayouts(state, files, ['web', 'missing', 'web'], timeLabel);
   const batch = state.labels.at(-1);
   assert.equal(state.labels.length, 3);
   assert.equal(batch.name, timeLabel + ' (2)');
-  assert.deepEqual(state.layouts.slice(0, 2).map(({ id, labels, ...details }) => details), files);
+  assert.deepEqual(state.layouts.slice(0, 2).map(({ id, labels, importedAt, ...details }) => details), files);
+  assert.ok(state.layouts[0].importedAt >= beforeImport);
+  assert.equal(state.layouts[1].importedAt, state.layouts[0].importedAt);
+  assert.equal(state.layouts[2].importedAt, undefined);
   assert.deepEqual(state.layouts.map(layout => layout.labels),
     [[batch.id, 'web'], [batch.id, 'web'], ['other-batch']]);
   assert.equal(new Set(state.layouts.map(layout => layout.id)).size, 3);
@@ -224,6 +228,53 @@ test('ratio filters use saved or measured dimensions and omit unmeasured layouts
   assert.deepEqual(ids('any'), ['wide', 'tall', 'square', 'unknown']);
 });
 
+test('gallery sorting supports dates, names, and authors with stable ties and legacy order', () => {
+  const layouts = [
+    { id: 'old-import', name: 'Design 10', publisher: 'Amy', importedAt: 100 },
+    { id: 'legacy-new', name: 'Design 3', publisher: '' },
+    { id: 'new-import', name: 'Design 2', publisher: 'Zoe', importedAt: 200 },
+    { id: 'same-batch', name: 'Other', publisher: 'Amy', importedAt: 200 },
+    { id: 'legacy-old', name: 'Design 1', publisher: 'zed' },
+  ];
+  const ids = (field, ascending) => library.sortLayouts(layouts, { field, ascending }, 'en').map(layout => layout.id);
+  assert.deepEqual(ids('imported', false), ['new-import', 'same-batch', 'old-import', 'legacy-new', 'legacy-old']);
+  assert.deepEqual(ids('imported', true), ['legacy-old', 'legacy-new', 'old-import', 'new-import', 'same-batch']);
+  assert.deepEqual(ids('name', true), ['legacy-old', 'new-import', 'legacy-new', 'old-import', 'same-batch']);
+  assert.deepEqual(ids('name', false), ['same-batch', 'old-import', 'legacy-new', 'new-import', 'legacy-old']);
+  assert.deepEqual(ids('author', true), ['old-import', 'same-batch', 'legacy-old', 'new-import', 'legacy-new']);
+  assert.deepEqual(ids('author', false), ['new-import', 'legacy-old', 'old-import', 'same-batch', 'legacy-new']);
+  assert.equal(layouts[0].id, 'old-import');
+});
+
+test('sort preferences preserve the direction of older gallery settings', () => {
+  assert.deepEqual(library.gallerySortPreference({}), { field: 'imported', ascending: false });
+  assert.deepEqual(library.gallerySortPreference({ gallerySort: 'newest' }), { field: 'imported', ascending: false });
+  assert.deepEqual(library.gallerySortPreference({ gallerySort: 'oldest' }), { field: 'imported', ascending: true });
+  assert.deepEqual(library.gallerySortPreference({ gallerySort: 'name' }), { field: 'name', ascending: true });
+  assert.deepEqual(library.gallerySortPreference({ gallerySort: 'author', gallerySortAscending: false }), { field: 'author', ascending: false });
+});
+
+test('organization filters combine tag exclusions, untagged items, and a rolling import window', () => {
+  const now = Date.UTC(2026, 10, 30);
+  const week = 7 * 24 * 60 * 60 * 1000;
+  const layouts = [
+    { id: 'recent', labels: [], importedAt: now },
+    { id: 'batch', labels: ['favorite', 'batch'], importedAt: now - week },
+    { id: 'tagged', labels: ['web'], importedAt: now },
+    { id: 'older', labels: [], importedAt: now - week - 1 },
+    { id: 'legacy', labels: [] },
+  ];
+  const options = { now, importLabelIds: new Set(['batch']) };
+  const ids = (criteria, selectedIds) =>
+    library.filterLayouts(layouts, criteria, new Map(), new Map(), selectedIds, options).map(layout => layout.id);
+  assert.deepEqual(ids({ untagged: true }), ['recent', 'batch', 'older', 'legacy']);
+  assert.deepEqual(ids({ untagged: true, recentDays: 7 }), ['recent', 'batch']);
+  assert.deepEqual(ids({ untagged: true, recentDays: 7, excludedLabelIds: ['favorite'] }), ['recent']);
+  assert.deepEqual(ids({ labelIds: ['batch'], excludedLabelIds: ['favorite'] }), []);
+  assert.deepEqual(ids({ untagged: true, recentDays: 7, excludedLabelIds: ['favorite'] },
+    new Set(['batch', 'tagged', 'older'])), ['recent', 'batch', 'tagged']);
+});
+
 test('selected layouts can bypass label filters while still matching search and aspect ratio', () => {
   const matching = { id: 'match', name: 'Design one', labels: ['chosen'], width: 640, height: 480 };
   const selected = { id: 'selected', name: 'Design two', labels: ['other'], width: 480, height: 640 };
@@ -271,7 +322,10 @@ test('manual label priority overrides legacy pin order and keeps Favorite first'
 });
 
 test('merging labels updates active layouts, trash, and saved collections', () => {
-  const collections = [{ id: 'one', labelIds: ['source', 'target', 'other', 'favorite'] }];
+  const collections = [
+    { id: 'one', labelIds: ['source', 'target', 'other', 'favorite'] },
+    { id: 'two', labelIds: ['target', 'favorite'], excludedLabelIds: ['source', 'other'] },
+  ];
   const state = {
     labels: [
       { id: 'source', name: 'Source', pinned: true },
@@ -292,6 +346,8 @@ test('merging labels updates active layouts, trash, and saved collections', () =
   assert.deepEqual(state.layouts[0].labels, ['target', 'other', 'favorite']);
   assert.deepEqual(state.trash[0].labels, ['target']);
   assert.deepEqual(collections[0].labelIds, ['target', 'other', 'favorite']);
+  assert.deepEqual(collections[1].labelIds, ['favorite']);
+  assert.deepEqual(collections[1].excludedLabelIds, ['target', 'other']);
 });
 
 test('removing labels also clears their assignments in saved collections', () => {
@@ -299,10 +355,11 @@ test('removing labels also clears their assignments in saved collections', () =>
     labels: [{ id: 'favorite' }, { id: 'removed' }],
     layouts: [],
     trash: [],
-    settings: { collections: [{ labelIds: ['favorite', 'removed'] }] },
+    settings: { collections: [{ labelIds: ['favorite', 'removed'], excludedLabelIds: ['removed'] }] },
   };
   library.removeLabels(state, ['favorite', 'removed']);
   assert.deepEqual(state.settings.collections[0].labelIds, ['favorite']);
+  assert.deepEqual(state.settings.collections[0].excludedLabelIds, []);
 });
 
 test('video keys normalize provider variants without folding video ID case', () => {

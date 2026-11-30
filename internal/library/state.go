@@ -170,6 +170,12 @@ func validState(state map[string]any) (int64, bool) {
 	validLayout := func(layout map[string]any) bool {
 		_, publisherOK := layout["publisher"].(string)
 		website, websiteOK := layout["url"].(string)
+		if timestamp, present := layout["importedAt"]; present {
+			millis, ok := finiteNumber(timestamp)
+			if !ok || millis <= 0 || millis > 8_640_000_000_000_000 || math.Trunc(millis) != millis {
+				return false
+			}
+		}
 		return localImage(layout["image"]) && publisherOK && websiteOK && originalURL(website) &&
 			knownLabels(layout["labels"], labels)
 	}
@@ -205,11 +211,38 @@ func validSettings(value any, labels map[string]struct{}) bool {
 			return false
 		}
 	}
+	if value, present := settings["gallerySort"]; present {
+		order, _ := value.(string)
+		switch order {
+		case "imported", "name", "author", "newest", "oldest":
+		default:
+			return false
+		}
+	}
+	if value, present := settings["gallerySortAscending"]; present {
+		if _, ok := value.(bool); !ok {
+			return false
+		}
+	}
 	collections := settings["collections"]
 	if collections == nil {
 		return true
 	}
 	_, ok = byID(collections, func(item map[string]any) bool {
+		if value, present := item["untagged"]; present {
+			if _, ok := value.(bool); !ok {
+				return false
+			}
+		}
+		if value, present := item["recentDays"]; present {
+			days, ok := finiteNumber(value)
+			if !ok || (days != 0 && days != 7 && days != 30 && days != 90) {
+				return false
+			}
+		}
+		if value, present := item["excludedLabelIds"]; present && !knownLabels(value, labels) {
+			return false
+		}
 		_, hasQuery := item["query"].(string)
 		ratio, _ := item["ratio"].(string)
 		switch ratio {
