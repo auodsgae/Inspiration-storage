@@ -5,10 +5,11 @@ import {
   moveLabel, orderedLabels, searchText, matchesLayoutLabels, gallerySortPreference, sortLayouts,
   videoKey, planImports, normalizeWebsiteUrl, layoutDimensions, imagePalette, packMasonry,
 } from './library.js';
-import { mountBoard } from './board.js';
+import { mountBoard, zoomBoardView } from './board.js';
 
 const main = document.querySelector('#content');
 const dialog = document.querySelector('#dialog');
+const imageViewer = document.querySelector('#image-viewer');
 const layoutMenu = document.querySelector('#layout-context-menu');
 const navigation = document.querySelector('#navigation');
 const navigationToggle = document.querySelector('#navigation-toggle');
@@ -1047,7 +1048,8 @@ function renderPreview(focus = '[data-action="close-dialog"]') {
   const fromVideo = layout.sourceType !== 'image' && videoKey(layout.url);
   const link = layout.url ? `<a href="${html(layout.url)}" target="_blank" rel="noopener noreferrer">${txt(fromVideo ? 'originalVideo' : 'originalWebsite')} <span aria-hidden="true">↗</span></a>` : '';
   openDialog('preview', layout.name, `<div class="preview-stage">
-      <img class="preview-art" src="${html(layout.image)}" alt="${html(layout.name)}">
+      <img class="preview-art" src="${html(layout.image)}" alt="${html(layout.name)}" draggable="false"
+        role="button" tabindex="0" aria-haspopup="dialog" aria-controls="image-viewer" aria-label="${txt('previewZoom')}">
     </div>
     <div class="dialog-body preview-meta">${metadata(layout)}${link}</div>
     <div class="preview-controls">
@@ -1057,7 +1059,173 @@ function renderPreview(focus = '[data-action="close-dialog"]') {
       </div>
       <button class="btn" type="button" data-action="next-preview" aria-keyshortcuts="ArrowRight"${previewIndex + 1 === previewSequence.length ? ' disabled' : ''}>${txt('nextLayout')}<span aria-hidden="true">›</span></button>
     </div>`, focus);
-  void fillPreviewPalette(dialog.querySelector('.preview-art'), dialog.querySelector('.preview-palette'));
+  const image = dialog.querySelector('.preview-art');
+  image.addEventListener('click', event => {
+    if (event.button === 0) openImageViewer(image);
+  });
+  image.addEventListener('keydown', event => {
+    if (!['Enter', ' '].includes(event.key) || event.ctrlKey || event.metaKey || event.altKey) return;
+    event.preventDefault();
+    if (!event.repeat) openImageViewer(image);
+  });
+  void fillPreviewPalette(image, dialog.querySelector('.preview-palette'));
+}
+
+function openImageViewer(source) {
+  if (imageViewer.open) return;
+  imageViewer.setAttribute('aria-label', t('previewZoom'));
+  imageViewer.innerHTML = `<div class="image-viewer-stage">
+    <img class="image-viewer-art" src="${html(source.getAttribute('src'))}" alt="${html(source.alt)}" draggable="false"
+      role="button" tabindex="0" aria-label="${txt('stepImageZoom', { name: source.alt })}">
+  </div>
+  <button class="icon-btn image-viewer-close" type="button" data-action="close-image-viewer" aria-label="${txt('close')}" autofocus>×</button>`;
+  const image = imageViewer.querySelector('.image-viewer-art');
+  if (source.naturalHeight) {
+    image.style.setProperty('--image-ratio', source.naturalWidth / source.naturalHeight);
+  } else {
+    image.addEventListener('load', () => {
+      image.style.setProperty('--image-ratio', image.naturalWidth / image.naturalHeight);
+    }, { once: true });
+  }
+  bindImageViewerZoom(image);
+  source.focus({ preventScroll: true });
+  imageViewer.showModal();
+}
+
+function bindImageViewerZoom(image) {
+  const stage = image.parentElement;
+  const fitted = { x: 0, y: 0, scale: 1 };
+  const zoomSteps = [2, 4, 8];
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const easing = getComputedStyle(stage).getPropertyValue('--ease-out-quint').trim();
+  let view = fitted;
+  let zoomMotion;
+  let pointer = { x: 0, y: 0 };
+  let pinch;
+  let drag;
+  let moved = false;
+
+  function stagePoint(event) {
+    const bounds = stage.getBoundingClientRect();
+    return { x: event.clientX - (bounds.left + bounds.width / 2), y: event.clientY - (bounds.top + bounds.height / 2) };
+  }
+
+  function boundedOffset(offset, imageSize, viewportSize) {
+    const limit = (imageSize + viewportSize) / 2 - Math.min(48, imageSize, viewportSize);
+    return Math.max(-limit, Math.min(limit, offset));
+  }
+
+  function setView(next) {
+    const zoomed = next.scale > 1;
+    view = zoomed ? {
+      scale: next.scale,
+      x: boundedOffset(next.x, image.offsetWidth * next.scale, stage.clientWidth),
+      y: boundedOffset(next.y, image.offsetHeight * next.scale, stage.clientHeight),
+    } : fitted;
+    image.style.transform = zoomed ? `translate(${view.x}px, ${view.y}px) scale(${view.scale})` : '';
+    stage.toggleAttribute('data-zoom-limit', view.scale === zoomSteps.at(-1));
+  }
+
+  function stepZoom(anchor) {
+    const scale = zoomSteps.find(step => step > view.scale) ?? fitted.scale;
+    interruptZoomMotion();
+    animateView(zoomBoardView(view, scale, anchor), 280, 'step');
+  }
+
+  function animateView(next, duration, input) {
+    const start = image.style.transform || 'none';
+    setView(next);
+    const end = image.style.transform || 'none';
+    if (!reducedMotion.matches && start !== end) {
+      const animation = image.animate([{ transform: start }, { transform: end }], { duration, easing });
+      zoomMotion = { animation, input };
+    }
+  }
+
+  function interruptZoomMotion() {
+    if (!zoomMotion) return;
+    const { animation } = zoomMotion;
+    if (animation.playState !== 'finished') {
+      const transform = getComputedStyle(image).transform;
+      const matrix = new DOMMatrixReadOnly(transform === 'none' ? undefined : transform);
+      animation.cancel();
+      setView({ scale: matrix.a, x: matrix.e, y: matrix.f });
+    }
+    zoomMotion = undefined;
+  }
+
+  stage.addEventListener('click', event => {
+    if (event.button !== 0 || moved) return;
+    if (event.target === image) stepZoom(event.detail === 0 ? fitted : stagePoint(event));
+    else imageViewer.close();
+  });
+
+  image.addEventListener('keydown', event => {
+    if (!['Enter', ' '].includes(event.key) || event.ctrlKey || event.metaKey || event.altKey) return;
+    event.preventDefault();
+    if (!event.repeat) stepZoom(fitted);
+  });
+
+  stage.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || !event.isPrimary || pinch) return;
+    moved = false;
+    const zooming = zoomMotion && zoomMotion.animation.playState !== 'finished';
+    if (event.target !== image || (view.scale === 1 && !zooming)) return;
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    image.setPointerCapture(event.pointerId);
+  });
+
+  function endDrag() {
+    drag = undefined;
+    stage.removeAttribute('data-panning');
+  }
+
+  stage.addEventListener('pointermove', event => {
+    pointer = stagePoint(event);
+    if (drag?.id !== event.pointerId) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (!moved) {
+      if (Math.hypot(dx, dy) < 4) return;
+      interruptZoomMotion();
+      drag.view = view;
+      moved = true;
+      stage.setAttribute('data-panning', '');
+    }
+    setView({ ...drag.view, x: drag.view.x + dx, y: drag.view.y + dy });
+  });
+  image.addEventListener('lostpointercapture', endDrag);
+
+  stage.addEventListener('wheel', event => {
+    event.preventDefault();
+    if (pinch || drag || !event.deltaY) return;
+    const wheelTarget = zoomMotion?.input === 'wheel' ? view.scale : undefined;
+    interruptZoomMotion();
+    const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientHeight : 1;
+    const scale = Math.max(1, (wheelTarget ?? view.scale) * Math.exp(-event.deltaY * units * .004));
+    animateView(zoomBoardView(view, scale, stagePoint(event)), event.ctrlKey || event.metaKey ? 90 : 130, 'wheel');
+  }, { passive: false });
+
+  stage.addEventListener('gesturestart', event => {
+    event.preventDefault();
+    endDrag();
+    interruptZoomMotion();
+    const point = stagePoint(event);
+    const anchor = Math.abs(point.x) <= stage.clientWidth / 2 && Math.abs(point.y) <= stage.clientHeight / 2 ? point : pointer;
+    pinch = { view, anchor };
+  }, { passive: false });
+
+  stage.addEventListener('gesturechange', event => {
+    event.preventDefault();
+    if (!pinch || !Number.isFinite(event.scale) || event.scale <= 0) return;
+    interruptZoomMotion();
+    animateView(zoomBoardView(pinch.view, Math.max(1, pinch.view.scale * event.scale), pinch.anchor), 90, 'pinch');
+  }, { passive: false });
+
+  stage.addEventListener('gestureend', event => {
+    event.preventDefault();
+    pinch = undefined;
+  }, { passive: false });
 }
 
 function sampleImageColors(image) {
@@ -1184,11 +1352,12 @@ function editPreviewName() {
 function stepPreview(offset) {
   const index = previewIndex + offset;
   if (index < 0 || index >= previewSequence.length) return;
-  const focused = document.activeElement?.dataset.action;
+  const focused = document.activeElement;
+  const action = focused?.dataset.action;
   previewIndex = index;
-  const keepFocus = (focused === 'previous-preview' && index > 0) ||
-    (focused === 'next-preview' && index + 1 < previewSequence.length);
-  renderPreview(keepFocus ? `[data-action="${focused}"]` : undefined);
+  const keepFocus = (action === 'previous-preview' && index > 0) ||
+    (action === 'next-preview' && index + 1 < previewSequence.length);
+  renderPreview(focused?.matches('.preview-art') ? '.preview-art' : keepFocus ? `[data-action="${action}"]` : undefined);
 }
 
 function compareLayouts() {
@@ -1592,8 +1761,6 @@ function addLayout(files = [], fromClipboard = false) {
       saveNewLabels(saved, newLabels);
       addImportedLayouts(saved, plan.newEntries, labels, timeLabel, existing);
     });
-    exploreFilter = { ...noFilters };
-    activeCollection = '';
   });
   const title = form.elements.namedItem('name');
   const author = form.elements.namedItem('publisher');
@@ -2443,6 +2610,7 @@ const actions = {
   }),
   add: () => addLayout(),
   'close-dialog': () => dialog.close(),
+  'close-image-viewer': () => imageViewer.close(),
   'delete-layout': deleteFromExplore,
   'restore-layout': restoreFromTrash,
   'purge-layout': deleteFromTrash,
@@ -2643,7 +2811,7 @@ dialog.addEventListener('cancel', event => {
 });
 
 document.addEventListener('keydown', event => {
-  if (event.defaultPrevented || event.isComposing || event.altKey) return;
+  if (event.defaultPrevented || event.isComposing || event.altKey || imageViewer.open) return;
   const modified = event.metaKey || event.ctrlKey;
   if (dialog.open) {
     if (!modified && dialog.dataset.kind === 'preview' && !dialog.dataset.saving && !event.target.closest?.('.preview-name-editor') &&

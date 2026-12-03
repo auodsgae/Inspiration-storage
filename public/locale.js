@@ -80,6 +80,8 @@ const strings = {
   close: ['Close', '關閉'],
   renameImage: ['Rename image', '重新命名圖片'],
   previewImage: ['Preview image', '預覽圖片'],
+  previewZoom: ['Open enlarged image', '開啟放大檢視'],
+  stepImageZoom: ['Step zoom on {name}', '分段縮放「{name}」'],
   layoutActions: ['Actions for {name}', '「{name}」的操作'],
   addLabels: ['Add labels', '加入標籤'],
   compareSideBySide: ['Compare side by side', '並排比較'],

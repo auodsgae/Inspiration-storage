@@ -82,7 +82,7 @@ func runDesktop() error {
 		page := win.Page()
 		trustedPage.Store(page)
 		page.OnContextMenu(func(event *mygo.ContextMenuEvent) {
-			event.Menu.Remove(mygo.ContextMenuCopyLink, mygo.ContextMenuCopyImageURL)
+			event.Menu.Remove(mygo.ContextMenuCopyLink, mygo.ContextMenuCopyImageURL, mygo.ContextMenuPrint, mygo.ContextMenuShare)
 		})
 		page.OnWillNavigate(func(event *mygo.NavigateEvent) {
 			if isFrontendURL(event.URL) {
