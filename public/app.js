@@ -199,8 +199,8 @@ function bulkRow(id, name, body) {
   </label>`;
 }
 
-function labelTags(layout, labels = orderedLabels(state)) {
-  return labels
+function labelTags(layout) {
+  return orderedLabels(state)
     .filter(label => layout.labels.includes(label.id))
     .map(label => `<span class="tag">${html(labelName(label, t))}</span>`);
 }
@@ -217,20 +217,15 @@ function imageSizeAttributes(layout) {
   return size ? ` width="${size.width}" height="${size.height}"` : '';
 }
 
-function overlayLabels(tags) {
-  return tags.slice(0, 3).join('') + (tags.length > 3 ? '<span class="card-label-overflow">...</span>' : '');
-}
-
 function cardCaption(layout) {
   const author = layout.publisher ? `<span class="publisher">${html(layout.publisher)}</span>` : '';
   return `<span class="title">${html(layout.name)}</span>${author}`;
 }
 
-function card(layout, draggable, labelOrder) {
+function card(layout, draggable) {
   const id = html(layout.id);
   const favorite = layout.labels.includes('favorite');
   const heart = txt(favorite ? 'favoriteRemove' : 'favoriteAdd');
-  const labels = labelTags(layout, labelOrder);
   const activation = bulkSelection
     ? `data-action="select-layout" data-bulk-id="${id}" aria-pressed="${bulkSelection.has(layout.id)}"`
     : 'data-action="preview" aria-haspopup="dialog"';
@@ -239,7 +234,6 @@ function card(layout, draggable, labelOrder) {
       ${bulkSelection ? '<span class="selection-mark" aria-hidden="true"></span>' : ''}
       <img class="art" src="${html(layout.image)}" alt=""${imageSizeAttributes(layout)} loading="lazy" decoding="async" draggable="${draggable}">
       <span class="card-caption" aria-hidden="true">${cardCaption(layout)}</span>
-      <span class="card-labels" aria-hidden="true"${labels.length ? '' : ' hidden'}>${overlayLabels(labels)}</span>
     </button>
     ${bulkSelection ? '' : `<div class="card-actions">
       <button type="button" class="icon-btn favorite" data-action="favorite" data-id="${id}" aria-pressed="${favorite}" aria-label="${heart}" title="${heart}">
@@ -366,10 +360,6 @@ function refreshExploreCard(id) {
   if (!card || !layout) return null;
   card.querySelector('.card-caption').innerHTML = cardCaption(layout);
   card.querySelector('.card-preview').setAttribute('aria-label', layout.name);
-  const tags = labelTags(layout);
-  const overlay = card.querySelector('.card-labels');
-  overlay.innerHTML = overlayLabels(tags);
-  overlay.hidden = tags.length === 0;
   const heart = card.querySelector('.favorite');
   if (heart) {
     const selected = layout.labels.includes('favorite');
@@ -445,9 +435,8 @@ function updateExploreResults() {
   main.querySelector('[data-result-count]').textContent = loading ? t('loadingDimensions')
     : t(layouts.length === 1 ? 'oneLayout' : 'manyLayouts', { count: layouts.length });
   const draggable = canDragGalleryImages();
-  const labelOrder = orderedLabels(state);
   results.innerHTML = layouts.length ? `<div class="grid" data-columns="${galleryColumns()}">
-      <div class="masonry-content">${layouts.map(layout => card(layout, draggable, labelOrder)).join('')}</div>
+      <div class="masonry-content">${layouts.map(layout => card(layout, draggable)).join('')}</div>
     </div>`
       : loading ? '' : `<p class="empty">${txt(hasExploreFilters() ? 'noMatches' : 'emptyAll')}</p>`;
   const grid = results.querySelector('.grid');
@@ -707,6 +696,7 @@ function settingGroup(name, current, options) {
 function renderSettings() {
   main.innerHTML = `${pageHead('settings')}<div class="setting-panel">
     ${settingGroup('theme', state.settings.theme, [['light', 'light'], ['dark', 'dark']])}
+    ${settingGroup('cornerStyle', document.documentElement.dataset.cornerStyle, [['rounded', 'roundedCorners'], ['square', 'squareCorners']])}
     ${settingGroup('language', document.documentElement.lang, [['en', 'english'], ['zh-Hant', 'traditionalChinese']])}
     <fieldset class="update-settings">
       <legend>${txt('updates')}</legend>
@@ -878,6 +868,7 @@ function render() {
   t = translator(language);
   document.documentElement.lang = language;
   document.documentElement.dataset.theme = state.settings.theme;
+  document.documentElement.dataset.cornerStyle = state.settings.cornerStyle ?? 'rounded';
   document.title = t('app');
   document.querySelector('#brand-name').textContent = t('app');
   navigationToggle.setAttribute('aria-label', t('navigationMenu'));
@@ -2270,7 +2261,7 @@ function openLayoutMenu(card, x, y, keyboard = false) {
     [['preview', 'previewImage'], ['rename-layout', 'renameImage'], ['organize', 'organize']],
     [['favorite', layout.labels.includes('favorite') ? 'favoriteRemove' : 'favoriteAdd'],
       ['add-labels', 'addLabels'], ['add-boards', 'boardChoices']],
-    [['copy-image', 'copyImage'], ...(source ? [['open-source', 'openSourceLink'], ['copy-source', 'copySourceLink']] : [])],
+    [['copy-image', 'copyImage'], ...(source ? [['open-source', 'openSourceLink']] : [])],
     [['delete-layout', 'moveToTrash']],
   ];
   layoutMenuTrigger = card;
@@ -2312,33 +2303,25 @@ async function clipboardPNG(image) {
   }
 }
 
-async function copyLayout(id, image) {
+async function copyLayoutImage(id) {
   const layout = layoutById(id);
   if (!layout) return;
-  const source = normalizeWebsiteUrl(layout.url);
-  if (!image && !source) return;
   try {
     if (location.protocol === 'mygo:' || location.hostname === 'mygo.localhost') {
-      let body = source;
-      if (image) {
-        const png = await clipboardPNG(layout.image);
-        body = await png.arrayBuffer();
-      }
+      const png = await clipboardPNG(layout.image);
       await api('clipboard', {
         method: 'POST',
-        headers: { 'Content-Type': image ? 'image/png' : 'text/plain' },
-        body,
+        headers: { 'Content-Type': 'image/png' },
+        body: await png.arrayBuffer(),
       });
-    } else if (image) {
+    } else {
       if (!navigator.clipboard?.write || !globalThis.ClipboardItem) throw error('copyFailed');
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': clipboardPNG(layout.image) })]);
-    } else {
-      await navigator.clipboard.writeText(source);
     }
   } catch {
     throw error('copyFailed');
   }
-  showToast(t(image ? 'imageCopied' : 'sourceLinkCopied'), 'status');
+  showToast(t('imageCopied'), 'status');
 }
 
 function bulkDelete() {
@@ -2430,8 +2413,7 @@ const actions = {
   'add-boards': id => chooseDestinations('boards', id),
   'bulk-labels': () => chooseDestinations('labels'),
   'bulk-boards': () => chooseDestinations('boards'),
-  'copy-image': id => copyLayout(id, true),
-  'copy-source': id => copyLayout(id, false),
+  'copy-image': copyLayoutImage,
   'bulk-delete': bulkDelete,
   'bulk-restore': bulkRestore,
   'clear-trash': clearTrash,
@@ -2544,7 +2526,7 @@ main.addEventListener('change', async event => {
     }
     return;
   }
-  if (tab !== 'settings' || !['theme', 'language', 'autoCheckUpdates'].includes(name)) return;
+  if (tab !== 'settings' || !['theme', 'cornerStyle', 'language', 'autoCheckUpdates'].includes(name)) return;
   if (name === 'autoCheckUpdates') {
     const checkbox = event.target;
     const enabled = checkbox.checked;

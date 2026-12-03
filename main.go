@@ -15,7 +15,6 @@ import (
 	"github.com/auodsgae/Inspiration-storage/internal/library"
 	"github.com/auodsgae/Inspiration-storage/internal/video"
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/transfer"
 )
 
 const appName = "Inspiration Storage"
@@ -51,13 +50,8 @@ func runDesktop() error {
 		return errors.New("Inspiration Storage could not open its bundled interface.")
 	}
 	handler, err := library.New(dataDir, web, video.Import, library.Options{
-		Update: desktopUpdates(installedVersion()),
-		Copy: func(contentType string, data []byte) error {
-			if contentType == "image/png" {
-				return mygo.Clipboard.WriteImage(data)
-			}
-			return mygo.Clipboard.Write(transfer.TextData(string(data)))
-		},
+		Update:    desktopUpdates(installedVersion()),
+		CopyImage: mygo.Clipboard.WriteImage,
 	})
 	if err != nil {
 		return errors.New("Inspiration Storage could not open its local library.")
@@ -87,6 +81,9 @@ func runDesktop() error {
 		})
 		page := win.Page()
 		trustedPage.Store(page)
+		page.OnContextMenu(func(event *mygo.ContextMenuEvent) {
+			event.Menu.Remove(mygo.ContextMenuCopyLink, mygo.ContextMenuCopyImageURL)
+		})
 		page.OnWillNavigate(func(event *mygo.NavigateEvent) {
 			if isFrontendURL(event.URL) {
 				return

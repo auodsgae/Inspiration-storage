@@ -381,6 +381,22 @@ func TestImageRouteRejectsSymlinksToPrivateFiles(t *testing.T) {
 	requireError(t, send(h, request(http.MethodGet, "/images/"+filename, nil, "")), http.StatusNotFound, "notFound")
 }
 
+func TestCornerStyleAcceptsOnlySupportedSettings(t *testing.T) {
+	h := openLibrary(t, t.TempDir(), nil)
+	state := stateResponse(t, send(h, request(http.MethodGet, "/api/state", nil, "")))
+	for _, invalid := range []any{"custom", true, nil} {
+		state["settings"].(map[string]any)["cornerStyle"] = invalid
+		requireError(t, saveState(t, h, state), http.StatusBadRequest, "invalidState")
+	}
+	for _, style := range []string{"square", "rounded"} {
+		state["settings"].(map[string]any)["cornerStyle"] = style
+		state = stateResponse(t, saveState(t, h, state))
+		if got := state["settings"].(map[string]any)["cornerStyle"]; got != style {
+			t.Fatalf("saved cornerStyle %v, want %q", got, style)
+		}
+	}
+}
+
 func TestGallerySortAndCollectionRulesPersist(t *testing.T) {
 	h := openLibrary(t, t.TempDir(), nil)
 	state := stateResponse(t, send(h, request(http.MethodGet, "/api/state", nil, "")))

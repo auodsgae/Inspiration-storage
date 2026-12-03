@@ -202,6 +202,9 @@ func validSettings(value any, labels map[string]struct{}) bool {
 	if !ok || (settings["theme"] != "light" && settings["theme"] != "dark") {
 		return false
 	}
+	if style, present := settings["cornerStyle"]; present && style != "rounded" && style != "square" {
+		return false
+	}
 	language, ok := settings["language"]
 	if !ok || (language != nil && language != "en" && language != "zh-Hant") {
 		return false

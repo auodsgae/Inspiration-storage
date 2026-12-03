@@ -48,8 +48,8 @@ type UpdateEndpoint struct {
 
 // Options integrates desktop services into the local library handler.
 type Options struct {
-	Update UpdateEndpoint
-	Copy   func(contentType string, data []byte) error
+	Update    UpdateEndpoint
+	CopyImage func(data []byte) error
 }
 
 type library struct {
@@ -57,7 +57,7 @@ type library struct {
 	web              fs.FS
 	importer         func(context.Context, string) (ImportedVideo, error)
 	update           UpdateEndpoint
-	copyToClipboard  func(string, []byte) error
+	copyToClipboard  func([]byte) error
 	installingUpdate atomic.Bool
 
 	stateMu   sync.RWMutex
@@ -112,7 +112,7 @@ func New(dataDir string, web fs.FS, importer func(context.Context, string) (Impo
 	}
 	if len(options) > 0 {
 		s.update = options[0].Update
-		s.copyToClipboard = options[0].Copy
+		s.copyToClipboard = options[0].CopyImage
 	}
 	return s, nil
 }
