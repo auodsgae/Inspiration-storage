@@ -26,6 +26,8 @@ const noFilters = { query: '', labelIds: [], excludedLabelIds: [], ratio: 'any',
 const untaggedCollectionId = 'builtin:untagged';
 const imageDimensions = new Map();
 const galleryColumnOptions = [3, 5, 7];
+const responsiveGalleryColumns = [1, 2, ...galleryColumnOptions].reverse();
+const minGalleryTileWidth = 78;
 const galleryDragType = 'application/x-inspiration-layout';
 const galleryDropSelector = '.nav-board-link, .nav-tab[data-tab="trash"]';
 
@@ -167,8 +169,10 @@ function pageHead(title, controls = '') {
   return `<div class="page-head"><h1>${txt(title)}</h1>${controls ? `<div class="page-actions">${controls}</div>` : ''}</div>`;
 }
 
+const plusMark = '<svg class="button-mark" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10"/></svg>';
+
 function newButton(label, action) {
-  return `<button type="button" class="btn primary" data-action="${action}"><span class="symbol" aria-hidden="true">+</span>${txt(label)}</button>`;
+  return `<button type="button" class="btn primary" data-action="${action}">${plusMark}<span>${txt(label)}</span></button>`;
 }
 
 function bulkButton(hasItems) {
@@ -298,16 +302,19 @@ function nextGalleryColumns(count) {
 function layOutExploreGallery(grid) {
   if (!grid) return;
   const gap = parseFloat(getComputedStyle(grid).getPropertyValue('--gallery-gap'));
-  layoutMasonry(grid.firstElementChild, Number(grid.dataset.columns), gap);
+  const available = Math.floor((grid.clientWidth + gap) / (minGalleryTileWidth + gap));
+  const limit = Math.min(available, Number(grid.dataset.columns));
+  const columns = responsiveGalleryColumns.find(count => count <= limit) ?? 1;
+  grid.style.setProperty('--columns', columns);
+  layoutMasonry(grid.firstElementChild, columns, gap);
 }
 
 function layoutMasonry(content, columns, gap) {
   const cards = [...content.children];
-  const width = cards[0].getBoundingClientRect().width;
   const heights = cards.map(card => card.getBoundingClientRect().height);
   const { positions, height } = packMasonry(heights, columns, gap);
   for (const [index, { column, top }] of positions.entries()) {
-    cards[index].style.left = `${column * (width + gap)}px`;
+    cards[index].style.left = `calc(${column} * (100% + ${gap}px) / ${columns})`;
     cards[index].style.top = `${top}px`;
   }
   content.style.height = `${height}px`;
@@ -324,28 +331,24 @@ function observeMasonry(content, layout) {
 
 function captureExploreScroll() {
   const grid = main.querySelector('.grid');
-  const x = window.scrollX;
   const y = window.scrollY;
-  const galleryX = grid?.scrollLeft ?? 0;
   const galleryBounds = grid?.getBoundingClientRect();
   const scrolledIntoGallery = y > 0 && galleryBounds?.top <= 0;
   const anchor = scrolledIntoGallery ? [...grid.querySelectorAll('.card')].find(card => {
     const bounds = card.getBoundingClientRect();
-    return bounds.bottom > 0 && bounds.top < window.innerHeight &&
-      bounds.right > galleryBounds.left && bounds.left < galleryBounds.right;
+    return bounds.bottom > 0 && bounds.top < window.innerHeight;
   }) : null;
-  return { x, y, galleryX, galleryTop: galleryBounds?.top, anchorId: anchor?.dataset.layout, anchorTop: anchor?.getBoundingClientRect().top };
+  return { y, galleryTop: galleryBounds?.top, anchorId: anchor?.dataset.layout, anchorTop: anchor?.getBoundingClientRect().top };
 }
 
-function restoreExploreScroll({ x, y, galleryX, galleryTop, anchorId, anchorTop }) {
+function restoreExploreScroll({ y, galleryTop, anchorId, anchorTop }) {
   const next = main.querySelector('.grid');
-  if (next) next.scrollLeft = galleryX;
   const nextAnchor = anchorId && next?.querySelector(`[data-layout="${CSS.escape(anchorId)}"]`);
   const top = nextAnchor
     ? window.scrollY + nextAnchor.getBoundingClientRect().top - anchorTop
     : y > 0 && galleryTop <= 0 && next
       ? window.scrollY + next.getBoundingClientRect().top - galleryTop : y;
-  window.scrollTo({ left: x, top, behavior: 'instant' });
+  window.scrollTo({ top, behavior: 'instant' });
 }
 
 function keepExploreScroll(refresh) {
@@ -459,7 +462,7 @@ function renderExplore() {
   const bulkLabel = txt(bulkSelection ? 'endBulkSelect' : 'bulkSelect');
   main.innerHTML = `${pageHead('exploreTitle')}
     <div class="explore-tools">
-      <div class="explore-search-row">
+      <div class="explore-controls">
         <label class="field search-field"><span>${txt('searchLayouts')}</span>
           <input type="search" name="explore-query" autocomplete="off" placeholder="${txt('searchPlaceholder')}">
         </label>
@@ -483,21 +486,25 @@ function renderExplore() {
             <option value="${untaggedCollectionId}">${txt('untagged')}</option>
             ${savedCollections().map(item => `<option value="${html(item.id)}">${html(item.name)}</option>`).join('')}
           </select></label>
-          <button type="button" class="btn" data-action="save-collection" aria-label="${txt('saveCollection')}" title="${txt('saveCollection')}">${txt('saveFiltersShort')}</button>
-          <button type="button" class="btn danger" data-action="delete-collection" aria-label="${txt('deleteCollection')}" title="${txt('deleteCollection')}" hidden>${txt('delete')}</button>
+          <button type="button" class="btn" data-action="save-collection" aria-label="${txt('saveCollection')}" title="${txt('saveCollection')}">
+            <span>${txt('saveFiltersShort')}</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h12l3 3v13H4V4Zm3 0v6h8V4M8 20v-6h8v6"/></svg>
+          </button>
+          <button type="button" class="btn danger" data-action="delete-collection" aria-label="${txt('deleteCollection')}" title="${txt('deleteCollection')}" hidden>
+            <span>${txt('delete')}</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
+          </button>
         </div>
-      </div>
-      <div class="filter-tools">
         ${labelPicker(labels, exploreFilter.labelIds, true)}
         <div class="filter-meta">
-          <span class="count" role="status" data-result-count></span>
           <button type="button" class="btn plain" data-action="clear-filters" hidden>${txt('clearFilters')}</button>
+          <span class="count" role="status" data-result-count></span>
         </div>
       </div>
     </div>
     <div class="search-results"></div>
     <div class="gallery-actions">
-      <button type="button" class="fab primary" data-action="back-to-top" aria-label="${txt('backToTop')}" title="${txt('backToTop')}">
+      <button type="button" class="fab primary" data-action="back-to-top" aria-label="${txt('backToTop')}" title="${txt('backToTop')}" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 5h14M12 19V9m-5 5 5-5 5 5"/></svg>
       </button>
       <button type="button" class="fab primary gallery-bulk" data-action="toggle-bulk" aria-pressed="${Boolean(bulkSelection)}"
@@ -517,6 +524,19 @@ function renderExplore() {
   updateExploreControls();
   updateExploreResults();
   updateGalleryColumns();
+  updateBackToTop();
+}
+
+function updateBackToTop() {
+  const button = main.querySelector('[data-action="back-to-top"]');
+  if (!button) return;
+  const hidden = window.scrollY < 120;
+  if (hidden && document.activeElement === button) {
+    const heading = main.querySelector('h1');
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  }
+  button.hidden = hidden;
 }
 
 function updateExploreControls() {
@@ -557,7 +577,7 @@ function renderTrash() {
         </span>`;
       return `<li>${bulkSelection ? bulkRow(layout.id, layout.name, body) : `${body}<div class="trash-actions">
           <button class="btn" type="button" data-action="restore-layout" data-id="${html(layout.id)}">${txt('restoreLayout')}</button>
-          <button class="btn danger" type="button" data-action="purge-layout" data-id="${html(layout.id)}">${txt('deletePermanently')}</button>
+          <button class="btn plain danger" type="button" data-action="purge-layout" data-id="${html(layout.id)}">${txt('deletePermanently')}</button>
         </div>`}</li>`;
     }).join('')}</ul>` : `<p class="empty">${txt('emptyTrash')}</p>`}`;
 }
@@ -580,11 +600,9 @@ function renderLabels() {
           aria-label="${reorder}" title="${reorder}"><span aria-hidden="true"></span></button>` : ''}
         <span>${title}${label.pinned ? `<span class="muted">${txt('pinnedLabel')}</span>` : ''}</span>
         </div>
-        <div class="label-actions">
-          <button class="btn" type="button" data-action="pin-label" data-id="${id}">${txt(label.pinned ? 'unpinLabel' : 'pinLabel')}</button>
-          <button class="btn" type="button" data-action="rename-label" data-id="${id}">${txt('renameLabel')}</button>
-          <button class="btn danger" type="button" data-action="delete-label" data-id="${id}">${txt('deleteLabel')}</button>
-        </div>
+        <button class="icon-btn label-menu" type="button" data-action="label-menu" data-id="${id}"
+          aria-label="${txt('layoutActions', { name })}" title="${txt('layoutActions', { name })}"
+          aria-haspopup="menu" aria-expanded="false" aria-controls="layout-context-menu">⋯</button>
       </li>`;
     }).join('')}</ul>`;
   if (sortable) bindLabelReordering(main.querySelector('.label-list'));
@@ -684,35 +702,39 @@ function renderOperations() {
 }
 
 function settingGroup(name, current, options) {
-  return `<fieldset>
-    <legend>${txt(name)}</legend>
-    <div class="setting-options">${options.map(([value, key]) => `<label class="setting-option">
+  return `<div class="setting-row">
+    <span class="setting-name" id="setting-${name}">${txt(name)}</span>
+    <div class="setting-options" role="radiogroup" aria-labelledby="setting-${name}">${options.map(([value, key]) => `<label class="setting-option">
       <input type="radio" name="${name}" value="${value}" ${current === value ? 'checked' : ''}>
       <span>${txt(key)}</span>
     </label>`).join('')}</div>
-  </fieldset>`;
+  </div>`;
 }
 
 function renderSettings() {
   main.innerHTML = `${pageHead('settings')}<div class="setting-panel">
-    ${settingGroup('theme', state.settings.theme, [['light', 'light'], ['dark', 'dark']])}
-    ${settingGroup('cornerStyle', document.documentElement.dataset.cornerStyle, [['rounded', 'roundedCorners'], ['square', 'squareCorners']])}
-    ${settingGroup('language', document.documentElement.lang, [['en', 'english'], ['zh-Hant', 'traditionalChinese']])}
-    <fieldset class="update-settings">
-      <legend>${txt('updates')}</legend>
+    <div class="setting-preferences">
+      ${settingGroup('theme', state.settings.theme, [['light', 'light'], ['dark', 'dark']])}
+      ${settingGroup('cornerStyle', document.documentElement.dataset.cornerStyle, [['rounded', 'roundedCorners'], ['square', 'squareCorners']])}
+      ${settingGroup('language', document.documentElement.lang, [['en', 'english'], ['zh-Hant', 'traditionalChinese']])}
+    </div>
+    <section class="update-settings" aria-labelledby="update-settings-title">
+      <h2 id="update-settings-title">${txt('updates')}</h2>
       <label class="setting-option">
         <input type="checkbox" name="autoCheckUpdates"${automaticUpdatesEnabled() ? ' checked' : ''}>
         <span>${txt('autoCheckUpdates')}</span>
       </label>
-      <div class="update-status">
-        <p class="muted" data-installed-version></p>
-        <p data-update-status role="status"></p>
+      <div class="update-summary">
+        <div class="update-status">
+          <p class="muted" data-installed-version></p>
+          <p data-update-status role="status"></p>
+        </div>
+        <div class="update-actions">
+          <button class="btn" type="button" data-action="check-update">${txt('checkForUpdates')}</button>
+          <span data-update-link></span>
+        </div>
       </div>
-      <div class="update-actions">
-        <button class="btn" type="button" data-action="check-update">${txt('checkForUpdates')}</button>
-        <span data-update-link></span>
-      </div>
-    </fieldset>
+    </section>
   </div>`;
 }
 
@@ -999,7 +1021,10 @@ function openDialog(kind, title, body, focus = '[data-focus]') {
   dialog.dataset.kind = kind;
   delete dialog.dataset.saving;
   const heading = kind === 'preview'
-    ? `<button class="preview-title" type="button" data-action="rename-preview" title="${txt('renameImage')}">${html(title)}</button>`
+    ? `<button class="preview-title" type="button" data-action="rename-preview" title="${txt('renameImage')}">
+      <span>${html(title)}</span>
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m15 5 4 4M4 20l4.5-1 11-11a2.8 2.8 0 0 0-4-4l-11 11L4 20Z"/></svg>
+    </button>`
     : html(title);
   dialog.innerHTML = `<div class="dialog-heading">
     <h2 id="dialog-title">${heading}</h2>
@@ -1124,7 +1149,7 @@ function editPreviewName() {
           }
         }
       });
-      title.textContent = name;
+      title.querySelector('span').textContent = name;
       dialog.querySelector('.preview-art').alt = name;
       const reorder = tab === 'explore' && gallerySortPreference(state.settings).field === 'name';
       if (tab === 'explore' && (reorder || !refreshExploreCard(layout.id))) keepExploreScroll(updateExploreResults);
@@ -1220,10 +1245,7 @@ function labelPicker(labels, selected, explore = false) {
       }).join('')}</div>
       <button type="button" class="filter label-more" aria-expanded="false" aria-controls="${panelId}">${txt('moreLabels')}</button>
     </div>
-    <div class="label-selection" hidden>
-      <div class="label-selected" role="group" aria-label="${txt('selectedLabels')}"></div>
-      ${explore ? '' : `<button class="btn plain label-clear" type="button" data-label-clear>${txt('clearLabels')}</button>`}
-    </div>
+    <div class="label-selected" role="group" aria-label="${txt('selectedLabels')}" hidden></div>
     <div class="label-panel" id="${panelId}" hidden>
       <label class="field search-field">
         <input type="search" aria-label="${txt('searchLabels')}" placeholder="${txt('searchLabels')}" autocomplete="off">
@@ -1267,11 +1289,14 @@ function syncLabelPicker(picker, selected) {
     if (!input.checked) continue;
     const name = input.nextElementSibling.textContent;
     chips.push(`<button type="button" class="filter label-chip" data-label-toggle data-label-remove data-id="${html(input.value)}"
-      aria-label="${txt(remove, { name })}" title="${html(name)}"><span>${html(name)}</span><span aria-hidden="true">×</span></button>`);
+      aria-label="${txt(remove, { name })}" title="${html(name)}">
+      <span>${html(name)}</span>
+      <svg class="button-mark" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m4 4 8 8m0-8-8 8"/></svg>
+    </button>`);
   }
-  const selection = picker.querySelector('.label-selection');
+  const selection = picker.querySelector('.label-selected');
   selection.hidden = chips.length === 0;
-  selection.querySelector('.label-selected').innerHTML = chips.join('');
+  selection.innerHTML = chips.join('');
 }
 
 function setLabelPanelOpen(panel, open) {
@@ -1333,11 +1358,6 @@ function bindLabelPicker(picker, onChange, previous) {
       if (!panel.hidden) search.focus();
       return;
     }
-    if (event.target.closest('[data-label-clear]')) {
-      select([]);
-      more.focus({ preventScroll: true });
-      return;
-    }
     const toggle = event.target.closest('[data-label-toggle]');
     if (!toggle) return;
     const ids = new Set(checkedIds());
@@ -1381,7 +1401,7 @@ function destinationPicker(kind, selected = []) {
   return `<div data-destination="${kind}">
     <div data-choices>${destinationChoices(kind, selected)}</div>
     <details class="inline-create">
-      <summary class="btn plain"><span class="symbol" aria-hidden="true">+</span>${txt(labels ? 'addLabelInline' : 'newBoard')}</summary>
+      <summary class="btn plain">${plusMark}<span>${txt(labels ? 'addLabelInline' : 'newBoard')}</span></summary>
       <div class="inline-field">
         <label class="field"><span>${txt(labels ? 'labelName' : 'boardName')}</span><input maxlength="80"></label>
         <button type="button" class="btn">${txt(labels ? 'newLabel' : 'createBoard')}</button>
@@ -1491,18 +1511,22 @@ function bindForm(onSubmit, refreshView = render) {
 function addLayout(files = [], fromClipboard = false) {
   openDialog('add', t('add'), `<form class="dialog-body" novalidate>
     <div class="form-stack">
-      <div>
-        <label class="field"><span>${txt('videoLink')}</span><input type="url" name="video" inputmode="url" autocomplete="off" placeholder="https://" data-focus></label>
-        <p class="muted" data-link-status role="status" hidden>${txt('gettingThumbnail')}</p>
-        <button type="button" class="btn plain" data-retry-thumbnail hidden>${txt('retryThumbnail')}</button>
-      </div>
-      <div class="drop-zone">
-        <img alt="${txt('picturePreview')}" hidden>
-        <ul class="import-previews" hidden></ul>
-        <p class="muted" data-import-count role="status" hidden></p>
-        <input type="file" name="picture" accept="${imageAccept}" multiple hidden>
-        <button type="button" class="btn plain" data-choose>${txt('chooseImage')}</button>
-        <span class="muted">${txt('dropImage')}</span>
+      <div class="import-sources">
+        <div>
+          <label class="field"><span>${txt('videoLink')}</span><input type="url" name="video" inputmode="url" autocomplete="off" placeholder="https://" aria-describedby="thumbnail-hint" data-focus></label>
+          <p class="muted" id="thumbnail-hint">${txt('thumbnailHint')}</p>
+          <p class="muted" data-link-status role="status" hidden>${txt('gettingThumbnail')}</p>
+          <button type="button" class="btn plain" data-retry-thumbnail hidden>${txt('retryThumbnail')}</button>
+        </div>
+        <p class="import-alternative muted">${txt('importOr')}</p>
+        <div class="drop-zone">
+          <img alt="${txt('picturePreview')}" hidden>
+          <ul class="import-previews" hidden></ul>
+          <p class="muted" data-import-count role="status" hidden></p>
+          <input type="file" name="picture" accept="${imageAccept}" multiple hidden>
+          <button type="button" class="btn plain" data-choose>${txt('chooseImage')}</button>
+          <span class="muted">${txt('dropImage')}</span>
+        </div>
       </div>
       <label class="field" data-single-name><span>${txt('layoutName')}</span><input name="name" maxlength="300"></label>
       <label class="field"><span>${txt('layoutAuthor')}</span><input name="publisher"></label>
@@ -1922,7 +1946,7 @@ async function toggleLabelPin(id) {
   });
   if (tab === 'labels') {
     renderLabels();
-    [...main.querySelectorAll('[data-action="pin-label"]')].find(button => button.dataset.id === id)?.focus({ preventScroll: true });
+    main.querySelector(`.label-menu[data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
   }
 }
 
@@ -2244,8 +2268,40 @@ function chooseDestinations(kind, layoutId) {
 function closeLayoutMenu(restoreFocus = false) {
   if (layoutMenu.hidden) return;
   layoutMenu.hidden = true;
+  if (layoutMenuTrigger?.hasAttribute('aria-expanded')) layoutMenuTrigger.setAttribute('aria-expanded', 'false');
   if (restoreFocus) layoutMenuTrigger?.focus({ preventScroll: true });
   layoutMenuTrigger = null;
+}
+
+function showContextMenu(trigger, label, items, x, y, { focusFirst = false, alignEnd = false } = {}) {
+  closeLayoutMenu();
+  layoutMenuTrigger = trigger;
+  if (trigger.hasAttribute('aria-expanded')) trigger.setAttribute('aria-expanded', 'true');
+  layoutMenu.setAttribute('aria-label', label);
+  layoutMenu.innerHTML = items;
+  layoutMenu.hidden = false;
+  layoutMenu.scrollTop = 0;
+  const gap = 8;
+  const { clientWidth, clientHeight } = document.documentElement;
+  const width = layoutMenu.offsetWidth;
+  const left = alignEnd ? x - width : x;
+  layoutMenu.style.left = `${Math.max(gap, Math.min(left, clientWidth - width - gap))}px`;
+  layoutMenu.style.top = `${Math.max(gap, Math.min(y, clientHeight - layoutMenu.offsetHeight - gap))}px`;
+  (focusFirst ? layoutMenu.querySelector('[role="menuitem"]') : layoutMenu).focus({ preventScroll: true });
+}
+
+function openLabelMenu(id, trigger) {
+  if (trigger === layoutMenuTrigger) {
+    closeLayoutMenu(true);
+    return;
+  }
+  const label = state.labels.find(item => item.id === id);
+  if (!label || id === 'favorite') return;
+  const { right, bottom } = trigger.getBoundingClientRect();
+  const items = [['pin-label', label.pinned ? 'unpinLabel' : 'pinLabel'], ['rename-label', 'renameLabel'], ['delete-label', 'deleteLabel']];
+  showContextMenu(trigger, t('layoutActions', { name: labelName(label, t) }), items.map(([action, key]) =>
+    `<button type="button" role="menuitem" tabindex="-1" data-action="${action}" data-id="${html(id)}"${action === 'delete-label' ? ' class="danger"' : ''}>${txt(key)}</button>`
+  ).join(''), right, bottom + 4, { focusFirst: true, alignEnd: true });
 }
 
 function openLayoutMenu(card, x, y, keyboard = false) {
@@ -2264,20 +2320,13 @@ function openLayoutMenu(card, x, y, keyboard = false) {
     [['copy-image', 'copyImage'], ...(source ? [['open-source', 'openSourceLink']] : [])],
     [['delete-layout', 'moveToTrash']],
   ];
-  layoutMenuTrigger = card;
-  layoutMenu.setAttribute('aria-label', selected ? t('bulkCount', { count: bulkSelection.size })
-    : t('layoutActions', { name: layout.name }));
-  layoutMenu.innerHTML = groups.filter(group => group.length).map(group => group.map(([action, label]) =>
+  const label = selected ? t('bulkCount', { count: bulkSelection.size }) : t('layoutActions', { name: layout.name });
+  const items = groups.filter(group => group.length).map(group => group.map(([action, label]) =>
     action === 'open-source'
       ? `<a role="menuitem" tabindex="-1" href="${html(source)}" target="_blank" rel="noopener noreferrer">${txt(label)}</a>`
       : `<button type="button" role="menuitem" tabindex="-1" data-action="${action}" data-id="${html(layout.id)}"${label === 'moveToTrash' ? ' class="danger"' : ''}>${txt(label)}</button>`
   ).join('')).join('<hr role="separator">');
-  layoutMenu.hidden = false;
-  layoutMenu.scrollTop = 0;
-  const gap = 8;
-  layoutMenu.style.left = `${Math.max(gap, Math.min(x, document.documentElement.clientWidth - layoutMenu.offsetWidth - gap))}px`;
-  layoutMenu.style.top = `${Math.max(gap, Math.min(y, document.documentElement.clientHeight - layoutMenu.offsetHeight - gap))}px`;
-  (keyboard ? layoutMenu.querySelector('[role="menuitem"]') : layoutMenu).focus({ preventScroll: true });
+  showContextMenu(card, label, items, x, y, { focusFirst: keyboard });
 }
 
 async function clipboardPNG(image) {
@@ -2398,6 +2447,7 @@ const actions = {
   'restore-layout': restoreFromTrash,
   'purge-layout': deleteFromTrash,
   'new-label': () => createNamed('label'),
+  'label-menu': openLabelMenu,
   'delete-label': deleteCatalogLabel,
   'rename-label': renameCatalogLabel,
   'pin-label': toggleLabelPin,
@@ -2464,9 +2514,13 @@ layoutMenu.addEventListener('keydown', event => {
   items[next].focus();
 });
 document.addEventListener('pointerdown', event => {
-  if (!layoutMenu.contains(event.target)) closeLayoutMenu(true);
+  const trigger = event.target.closest('.label-menu');
+  if (trigger !== layoutMenuTrigger && !layoutMenu.contains(event.target)) closeLayoutMenu(true);
 }, true);
-window.addEventListener('scroll', () => closeLayoutMenu(true));
+window.addEventListener('scroll', () => {
+  closeLayoutMenu(true);
+  if (tab === 'explore') updateBackToTop();
+}, { passive: true });
 window.addEventListener('resize', () => closeLayoutMenu(true));
 
 main.addEventListener('pointerdown', () => { controlClickId = ''; });
